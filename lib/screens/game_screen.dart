@@ -494,18 +494,27 @@ class _GameScreenState extends State<GameScreen> {
                           top: 0,
                           bottom: 0,
                           child: Align(
-                            alignment: Alignment.centerLeft,
+                            alignment: Alignment.center,
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                'Turno de ${widget.game.currentPlayer.name}',
+                              child: Column(
                                 key: const ValueKey('turn-indicator'),
-                                maxLines: 1,
-                                softWrap: false,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  const Text(
+                                    'Turno de',
+                                    style: TextStyle(fontWeight: FontWeight.bold),
+                                  ),
+                                  Text(
+                                    widget.game.currentPlayer.name,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
@@ -885,8 +894,6 @@ class _GameScreenState extends State<GameScreen> {
       );
     }
 
-    final turnLabel = 'Turno de ${widget.game.currentPlayer.name}';
-
     return Container(
       key: const ValueKey('table-surface'),
       color: _tableSurfaceColor(),
@@ -981,30 +988,64 @@ class _GameScreenState extends State<GameScreen> {
                 widthLimit < heightLimit ? widthLimit : heightLimit,
                 allowBelowMinimum: true,
               );
-              return Center(
-                child: Column(
-                  key: const ValueKey('three-player-piles'),
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      height: indicatorHeight,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          turnLabel,
-                          key: const ValueKey('turn-indicator'),
-                          maxLines: 1,
-                          softWrap: false,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
+              final pileHeight =
+                  indicatorHeight +
+                  indicatorGap +
+                  compactPileGeometry.cardHeight * 2 +
+                  drawDiscardGap;
+              final pileTop = ((pileConstraints.maxHeight - pileHeight) / 2)
+                  .clamp(0.0, double.infinity)
+                  .toDouble();
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: pileTop,
+                    child: Column(
+                      key: const ValueKey('three-player-piles'),
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(height: indicatorHeight),
+                        const SizedBox(height: indicatorGap),
+                        _buildDrawPile(compactPileGeometry),
+                        const SizedBox(height: drawDiscardGap),
+                        _buildDiscardPile(compactPileGeometry),
+                      ],
                     ),
-                    const SizedBox(height: indicatorGap),
-                    _buildDrawPile(compactPileGeometry),
-                    const SizedBox(height: drawDiscardGap),
-                    _buildDiscardPile(compactPileGeometry),
-                  ],
-                ),
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: pileConstraints.maxHeight -
+                        pileTop -
+                        indicatorHeight -
+                        indicatorGap,
+                    child: Column(
+                      key: const ValueKey('turn-indicator'),
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        const Text(
+                          'Turno de',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            widget.game.currentPlayer.name,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               );
             },
           ),
@@ -1098,8 +1139,6 @@ class _GameScreenState extends State<GameScreen> {
       );
     }
 
-    final turnLabel = 'Turno de ${widget.game.currentPlayer.name}';
-
     return Container(
       key: const ValueKey('table-surface'),
       color: _tableSurfaceColor(),
@@ -1188,30 +1227,65 @@ class _GameScreenState extends State<GameScreen> {
             rect: board.pilesRegion,
             child: LayoutBuilder(
               builder: (context, pileConstraints) {
-                return Center(
-                  child: Column(
-                    key: const ValueKey('four-player-piles'),
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        height: pileIndicatorHeight,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            turnLabel,
-                            key: const ValueKey('turn-indicator'),
-                            maxLines: 1,
-                            softWrap: false,
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
+                final pileHeight =
+                    pileIndicatorHeight +
+                    pileIndicatorGap +
+                    sharedTableGeometry.cardHeight * 2 +
+                    pileGap;
+                final pileTop =
+                    ((pileConstraints.maxHeight - pileHeight) / 2)
+                        .clamp(0.0, double.infinity)
+                        .toDouble();
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      top: pileTop,
+                      child: Column(
+                        key: const ValueKey('four-player-piles'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SizedBox(height: pileIndicatorHeight),
+                          const SizedBox(height: pileIndicatorGap),
+                          _buildDrawPile(sharedTableGeometry),
+                          const SizedBox(height: pileGap),
+                          _buildDiscardPile(sharedTableGeometry),
+                        ],
                       ),
-                      const SizedBox(height: pileIndicatorGap),
-                      _buildDrawPile(sharedTableGeometry),
-                      const SizedBox(height: pileGap),
-                      _buildDiscardPile(sharedTableGeometry),
-                    ],
-                  ),
+                    ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: pileConstraints.maxHeight -
+                          pileTop -
+                          pileIndicatorHeight -
+                          pileIndicatorGap,
+                      child: Column(
+                        key: const ValueKey('turn-indicator'),
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          const Text(
+                            'Turno de',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              widget.game.currentPlayer.name,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 );
               },
             ),

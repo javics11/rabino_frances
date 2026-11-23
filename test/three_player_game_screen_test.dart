@@ -448,7 +448,16 @@ void main() {
     await tester.pump();
 
     expect(find.byKey(const ValueKey('options-menu')), findsOneWidget);
-    expect(find.text('Turno de Javier'), findsOneWidget);
+    final turnIndicator = find.byKey(const ValueKey('turn-indicator'));
+    expect(turnIndicator, findsOneWidget);
+    expect(
+      find.descendant(of: turnIndicator, matching: find.text('Turno de')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: turnIndicator, matching: find.text('Javier')),
+      findsOneWidget,
+    );
     expect(game.currentPlayerIndex, 0);
 
     await tester.tap(find.byKey(const ValueKey('options-menu')));
