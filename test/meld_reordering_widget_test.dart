@@ -84,6 +84,8 @@ void main() {
     tester,
   ) async {
     final game = Game(deck: Deck(), players: [Player('Player'), Player('AI')]);
+    game.currentPlayer.hasOpened = true;
+    game.currentPlayer.openingState = OpeningState.completed;
     final service = GameService(game: game);
     final meldCards = _cards(2);
     final handCard = _cards(3).last;

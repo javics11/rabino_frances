@@ -4,6 +4,7 @@ import 'package:rabino_frances/models/deck.dart';
 import 'package:rabino_frances/models/game.dart';
 import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/meld.dart';
+import 'package:rabino_frances/models/opening_attempt_snapshot.dart';
 import 'package:rabino_frances/models/card.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 
@@ -19,6 +20,8 @@ void main() {
 
   setUp(() {
     game = Game(deck: Deck(), players: [Player('Player'), Player('AI')]);
+    game.currentPlayer.hasOpened = true;
+    game.currentPlayer.openingState = OpeningState.completed;
 
     gameService = GameService(game: game);
   });
@@ -30,6 +33,15 @@ void main() {
 
     expect(result, isFalse);
     expect(game.currentPlayer.hand.length, initialHandSize);
+  });
+
+  test('players start unopened with no opening progress', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    expect(game.players[0].hasOpened, isFalse);
+    expect(game.players[0].openingState, OpeningState.notStarted);
+    expect(game.players[0].openingPoints, 0);
+    expect(game.players[1].openingState, OpeningState.notStarted);
   });
 
   test('undo restores a deep snapshot including meld assignments', () {
@@ -78,6 +90,170 @@ void main() {
     expect(gameService.canUndo, isFalse);
   });
 
+  test('stock draw captures the post-draw opening baseline', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    final handBefore = List.of(game.currentPlayer.hand);
+
+    expect(gameService.drawFromDeck(), isTrue);
+
+    final snapshot = game.openingAttemptSnapshot;
+    expect(snapshot, isNotNull);
+    expect(snapshot!.drawSource, OpeningDrawSource.stock);
+    expect(snapshot.playerIndex, game.currentPlayerIndex);
+    expect(snapshot.hand, game.currentPlayer.hand);
+    expect(snapshot.hand.length, handBefore.length + 1);
+    expect(snapshot.hasDrawnThisTurn, isTrue);
+    expect(game.hasDrawnThisTurn, isTrue);
+  });
+
+  test('discard pickup captures the pre-pickup opening baseline', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    final pickedUp = testCard(950, 7);
+    game.discardPile.add(pickedUp);
+    final handBefore = List.of(game.currentPlayer.hand);
+    final discardBefore = List.of(game.discardPile);
+
+    expect(gameService.drawFromDiscard(), isTrue);
+
+    final snapshot = game.openingAttemptSnapshot;
+    expect(snapshot, isNotNull);
+    expect(snapshot!.drawSource, OpeningDrawSource.discard);
+    expect(snapshot.pickedUpDiscardCard, pickedUp);
+    expect(snapshot.hand, handBefore);
+    expect(snapshot.discardPile, discardBefore);
+    expect(snapshot.hasDrawnThisTurn, isFalse);
+    expect(game.hasDrawnThisTurn, isTrue);
+  });
+
+  test('opening snapshot is independent and is not overwritten by melds', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    game.currentPlayer.hand.addAll([
+      testCard(960, 7),
+      testCard(961, 8),
+      testCard(962, 9),
+    ]);
+    expect(gameService.drawFromDeck(), isTrue);
+    final snapshot = game.openingAttemptSnapshot!;
+    final baselineHand = List.of(snapshot.hand);
+
+    expect(gameService.createMeld([0, 1, 2]), isTrue);
+
+    expect(game.openingAttemptSnapshot, same(snapshot));
+    expect(game.openingAttemptSnapshot!.hand, baselineHand);
+    expect(game.openingAttemptSnapshot!.melds, isEmpty);
+  });
+
+  test('cancel opening is unavailable before a draw or before opening actions', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+
+    expect(gameService.canCancelOpening(), isFalse);
+    expect(gameService.drawFromDeck(), isTrue);
+    expect(gameService.canCancelOpening(), isFalse);
+  });
+
+  test('cancel after stock opening restores the exact post-draw hand', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    expect(gameService.drawFromDeck(), isTrue);
+    final baselineHand = List.of(game.currentPlayer.hand);
+    final deckAfterDraw = List.of(game.deck.cards);
+
+    game.currentPlayer.hand.addAll([
+      testCard(970, 7),
+      testCard(971, 8),
+      testCard(972, 9),
+    ]);
+    expect(gameService.createMeld([1, 2, 3]), isTrue);
+    expect(gameService.canCancelOpening(), isTrue);
+
+    expect(gameService.cancelOpening(), isTrue);
+    expect(game.currentPlayer.hand, baselineHand);
+    expect(game.currentPlayer.melds, isEmpty);
+    expect(game.deck.cards, deckAfterDraw);
+    expect(game.currentPlayer.openingState, OpeningState.notStarted);
+    expect(game.currentPlayer.openingPoints, 0);
+    expect(game.currentPlayer.openingMeldCardIds, isEmpty);
+    expect(game.currentPlayer.hasOpened, isFalse);
+    expect(game.hasDrawnThisTurn, isTrue);
+    expect(game.openingAttemptSnapshot, isNull);
+    expect(game.canDraw(), isFalse);
+    expect(game.canDiscard(), isTrue);
+  });
+
+  test('cancel after discard pickup restores the pre-pickup state', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    final pickedUp = testCard(980, 7);
+    game.discardPile.addAll([testCard(981, 4), pickedUp]);
+    final handBefore = List.of(game.currentPlayer.hand);
+    final discardBefore = List.of(game.discardPile);
+
+    expect(gameService.drawFromDiscard(), isTrue);
+    expect(gameService.canCancelOpening(), isTrue);
+    expect(gameService.cancelOpening(), isTrue);
+
+    expect(game.currentPlayer.hand, handBefore);
+    expect(game.discardPile, discardBefore);
+    expect(game.currentPlayer.openingState, OpeningState.notStarted);
+    expect(game.currentPlayer.openingPoints, 0);
+    expect(game.hasDrawnThisTurn, isFalse);
+    expect(game.canDraw(), isTrue);
+    expect(game.openingAttemptSnapshot, isNull);
+  });
+
+  test('stock cancellation can be retried without a second draw', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    expect(gameService.drawFromDeck(), isTrue);
+    final deckAfterDraw = List.of(game.deck.cards);
+
+    game.currentPlayer.hand.addAll([
+      testCard(990, 7),
+      testCard(991, 8),
+      testCard(992, 9),
+    ]);
+    expect(gameService.createMeld([1, 2, 3]), isTrue);
+    expect(gameService.cancelOpening(), isTrue);
+    expect(game.canDraw(), isFalse);
+
+    game.currentPlayer.hand.addAll([
+      testCard(993, 10),
+      testCard(994, 11),
+      testCard(995, 12),
+    ]);
+    expect(gameService.createMeld([1, 2, 3]), isTrue);
+    expect(gameService.canCancelOpening(), isTrue);
+    expect(gameService.cancelOpening(), isTrue);
+    expect(game.deck.cards, deckAfterDraw);
+    expect(game.hasDrawnThisTurn, isTrue);
+  });
+
+  test('cancelled opening actions are removed from the current turn undo history', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    expect(gameService.drawFromDeck(), isTrue);
+    game.currentPlayer.hand.addAll([
+      testCard(996, 7),
+      testCard(997, 8),
+      testCard(998, 9),
+    ]);
+    expect(gameService.createMeld([1, 2, 3]), isTrue);
+    expect(gameService.cancelOpening(), isTrue);
+    expect(gameService.canUndo, isFalse);
+  });
+
   test('Drawing from the deck adds one card', () {
     game.firstTurnOfRound = false;
     final initialHandSize = game.currentPlayer.hand.length;
@@ -115,6 +291,186 @@ void main() {
     expect(game.currentPlayer.hand, isEmpty);
     expect(game.currentPlayer.melds, hasLength(1));
     expect(game.currentPlayer.melds.first.cards, [thirdCard, secondCard, firstCard]);
+  });
+
+  test('new melds accumulate opening points until 51', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.currentPlayer.hand.addAll([
+      testCard(100, 10),
+      testCard(101, 11),
+      testCard(102, 12),
+      testCard(103, 7),
+      testCard(104, 6),
+      testCard(105, 5),
+    ]);
+
+    expect(gameService.createMeld([0, 1, 2]), isTrue);
+    expect(game.currentPlayer.openingState, OpeningState.inProgress);
+    expect(game.currentPlayer.openingPoints, 30);
+    expect(gameService.createMeld([0, 1, 2]), isTrue);
+    expect(game.currentPlayer.openingPoints, 48);
+    expect(game.currentPlayer.hasOpened, isFalse);
+  });
+
+  test('a new meld reaching exactly 51 opens the player', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.currentPlayer.hand.addAll([
+      testCard(110, 10),
+      testCard(111, 11),
+      testCard(112, 12),
+      testCard(113, 13),
+      testCard(114, 1),
+    ]);
+
+    expect(gameService.createMeld([0, 1, 2, 3, 4]), isTrue);
+    expect(game.currentPlayer.openingPoints, 51);
+    expect(game.currentPlayer.openingState, OpeningState.completed);
+    expect(game.currentPlayer.hasOpened, isTrue);
+  });
+
+  test('a single meld above 51 opens and completed opening is not recounted', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.currentPlayer.hand.addAll([
+      testCard(131, 1),
+      for (int rank = 13; rank >= 2; rank--) testCard(130 + rank, rank),
+      testCard(150, 1),
+    ]);
+    expect(gameService.createMeld(List<int>.generate(14, (index) => index)), isTrue);
+    expect(game.currentPlayer.openingPoints, 96);
+    expect(game.currentPlayer.openingState, OpeningState.completed);
+
+    game.currentPlayer.hand.addAll([
+      testCard(151, 7),
+      testCard(152, 8),
+      testCard(153, 9),
+    ]);
+    expect(gameService.createMeld([0, 1, 2]), isTrue);
+    expect(game.currentPlayer.openingPoints, 96);
+  });
+
+  test('opening progress belongs to the active player', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.currentPlayer.hand.addAll([
+      testCard(160, 10),
+      testCard(161, 11),
+      testCard(162, 12),
+    ]);
+    expect(gameService.createMeld([0, 1, 2]), isTrue);
+    expect(game.players[0].openingPoints, 30);
+    expect(game.players[1].openingPoints, 0);
+    expect(game.players[1].openingState, OpeningState.notStarted);
+  });
+
+  test('failed melds and existing meld additions do not affect opening progress', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.currentPlayer.hand.addAll([
+      testCard(120, 5),
+      testCard(121, 7),
+      testCard(122, 9),
+    ]);
+    expect(gameService.createMeld([0, 1, 2]), isFalse);
+    expect(game.currentPlayer.openingState, OpeningState.notStarted);
+    expect(game.currentPlayer.openingPoints, 0);
+
+    game.currentPlayer.melds.add(
+      Meld(cards: [testCard(123, 5), testCard(124, 6), testCard(125, 7)]),
+    );
+    game.currentPlayer.hand.add(testCard(126, 8));
+    final handBeforeAddition = List.of(game.currentPlayer.hand);
+    final meldBeforeAddition = List.of(game.currentPlayer.melds.single.cards);
+    expect(gameService.addCardsToMeld(0, [3]), isFalse);
+    expect(game.currentPlayer.openingState, OpeningState.notStarted);
+    expect(game.currentPlayer.openingPoints, 0);
+    expect(game.currentPlayer.hand, handBeforeAddition);
+    expect(game.currentPlayer.melds.single.cards, meldBeforeAddition);
+  });
+
+  test('an incomplete opening blocks draw, discard, and turn progression', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.currentPlayer.hand.addAll([
+      testCard(127, 5),
+      testCard(128, 6),
+      testCard(129, 7),
+    ]);
+    expect(gameService.createMeld([0, 1, 2]), isTrue);
+    game.currentPlayer.hand.add(testCard(130, 9));
+    game.firstTurnOfRound = false;
+    game.hasDrawnThisTurn = true;
+    final handBefore = List.of(game.currentPlayer.hand);
+    final meldsBefore = List.of(game.currentPlayer.melds);
+
+    expect(gameService.drawFromDeck(), isFalse);
+    expect(gameService.discardCard(game.currentPlayer.hand.first), isFalse);
+    expect(game.endTurn(), isFalse);
+    expect(game.currentPlayer.hand, handBefore);
+    expect(game.currentPlayer.melds, meldsBefore);
+    expect(game.currentPlayer.openingState, OpeningState.inProgress);
+    expect(game.currentPlayerIndex, 0);
+  });
+
+  test('opening meld extensions add only their incremental points', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.currentPlayer.openingPoints = 0;
+    game.currentPlayer.openingMeldCardIds.clear();
+    game.currentPlayer.hand.addAll([
+      testCard(170, 7),
+      testCard(171, 8),
+      testCard(172, 9),
+      testCard(173, 12),
+      testCard(174, 11),
+      testCard(175, 10),
+    ]);
+
+    expect(gameService.createMeld([0, 1, 2]), isTrue);
+    expect(game.currentPlayer.openingPoints, 24);
+    expect(gameService.addCardsToMeld(0, [0, 1, 2], insertionIndex: 0), isTrue);
+    expect(game.currentPlayer.openingPoints, 54);
+    expect(game.currentPlayer.hasOpened, isTrue);
+    expect(game.currentPlayer.openingState, OpeningState.completed);
+  });
+
+  test('an unregistered meld cannot be extended during opening', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.currentPlayer.openingPoints = 0;
+    game.currentPlayer.openingMeldCardIds.clear();
+    game.currentPlayer.hand.addAll([
+      testCard(180, 7),
+      testCard(181, 8),
+      testCard(182, 9),
+      testCard(183, 5),
+      testCard(184, 6),
+      testCard(185, 7),
+    ]);
+    expect(gameService.createMeld([0, 1, 2]), isTrue);
+    final handBefore = List.of(game.currentPlayer.hand);
+    game.currentPlayer.melds.add(
+      Meld(cards: [testCard(186, 5), testCard(187, 6), testCard(188, 7)]),
+    );
+
+    expect(gameService.addCardsToMeld(1, [0], insertionIndex: 0), isFalse);
+    expect(game.currentPlayer.hand, handBefore);
+    expect(game.currentPlayer.openingPoints, 24);
+    expect(game.currentPlayer.openingState, OpeningState.inProgress);
+  });
+
+  test('opened players can add to existing melds normally', () {
+    game.currentPlayer.hasOpened = true;
+    game.currentPlayer.openingState = OpeningState.completed;
+    game.currentPlayer.melds.add(
+      Meld(cards: [testCard(140, 5), testCard(141, 6), testCard(142, 7)]),
+    );
+    game.currentPlayer.hand.add(testCard(143, 8));
+
+    expect(gameService.addCardsToMeld(0, [0]), isTrue);
+    expect(game.currentPlayer.hand, isEmpty);
   });
 
   test('Adding cards to a meld removes them from the hand', () {

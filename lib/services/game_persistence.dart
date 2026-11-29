@@ -6,6 +6,7 @@ import '../models/card.dart';
 import '../models/deck.dart';
 import '../models/game.dart';
 import '../models/meld.dart';
+import '../models/opening_attempt_snapshot.dart';
 import '../models/player.dart';
 import '../models/spanish_suit.dart';
 
@@ -71,13 +72,21 @@ Map<String, dynamic> _encodeGame(Game game) => {
       'players': game.players.map(_encodePlayer).toList(),
       'discardPile': game.discardPile.map(_encodeCard).toList(),
       'currentPlayerIndex': game.currentPlayerIndex,
+      'turnId': game.turnId,
       'firstTurnOfRound': game.firstTurnOfRound,
       'hasDrawnThisTurn': game.hasDrawnThisTurn,
+      if (game.openingAttemptSnapshot != null)
+        'openingAttemptSnapshot': _encodeOpeningSnapshot(
+          game.openingAttemptSnapshot!,
+        ),
     };
 
 Map<String, dynamic> _encodePlayer(Player player) => {
       'name': player.name,
       'hasOpened': player.hasOpened,
+      'openingState': player.openingState.name,
+      'openingPoints': player.openingPoints,
+      'openingMeldCardIds': player.openingMeldCardIds,
       'hand': player.hand.map(_encodeCard).toList(),
       'melds': player.melds.map(_encodeMeld).toList(),
     };
@@ -117,20 +126,161 @@ Game _decodeGame(dynamic value) {
   );
   game.discardPile.addAll((_list(map['discardPile'])).map(_decodeCard));
   game.currentPlayerIndex = _int(map['currentPlayerIndex']);
+  game.turnId = map['turnId'] is int ? map['turnId'] as int : 0;
   game.firstTurnOfRound = _bool(map['firstTurnOfRound']);
   game.hasDrawnThisTurn = _bool(map['hasDrawnThisTurn']);
   if (game.currentPlayerIndex < 0 || game.currentPlayerIndex >= players.length) {
     throw const FormatException('Invalid current player');
+  }
+  final rawSnapshot = map['openingAttemptSnapshot'];
+  if (rawSnapshot != null) {
+    try {
+      final snapshot = _decodeOpeningSnapshot(rawSnapshot);
+      if (_isUsableOpeningSnapshot(
+        snapshot,
+        playerCount: players.length,
+        currentPlayerIndex: game.currentPlayerIndex,
+        turnId: game.turnId,
+      )) {
+        game.openingAttemptSnapshot = snapshot;
+      }
+    } catch (_) {
+      // Keep the otherwise recoverable game, but do not enable cancellation.
+    }
   }
   return game;
 }
 
 Player _decodePlayer(dynamic value) {
   final map = _map(value);
-  final player = Player(map['name'] as String)..hasOpened = _bool(map['hasOpened']);
+  final player = Player(map['name'] as String)
+    ..hasOpened = _bool(map['hasOpened'])
+    ..openingState = _openingState(map['openingState'])
+    ..openingPoints = map['openingPoints'] is int
+        ? map['openingPoints'] as int
+        : 0;
+  final rawOpeningIds = map['openingMeldCardIds'];
+  if (rawOpeningIds is List) {
+    player.openingMeldCardIds.addAll(
+      rawOpeningIds.map(
+        (ids) => (_list(ids)).map(_int).toList(growable: false),
+      ),
+    );
+  }
   player.hand.addAll((_list(map['hand'])).map(_decodeCard));
   player.melds.addAll((_list(map['melds'])).map(_decodeMeld));
   return player;
+}
+
+Map<String, dynamic> _encodeOpeningSnapshot(OpeningAttemptSnapshot snapshot) => {
+      'playerIndex': snapshot.playerIndex,
+      'turnId': snapshot.turnId,
+      'hand': snapshot.hand.map(_encodeCard).toList(),
+      'melds': snapshot.melds.map(_encodeMeld).toList(),
+      'hasOpened': snapshot.hasOpened,
+      'openingState': snapshot.openingState.name,
+      'openingPoints': snapshot.openingPoints,
+      'openingMeldCardIds': snapshot.openingMeldCardIds,
+      'drawSource': snapshot.drawSource.name,
+      'pickedUpDiscardCard': snapshot.pickedUpDiscardCard == null
+          ? null
+          : _encodeCard(snapshot.pickedUpDiscardCard!),
+      'discardPile': snapshot.discardPile.map(_encodeCard).toList(),
+      'hasDrawnThisTurn': snapshot.hasDrawnThisTurn,
+      'firstTurnOfRound': snapshot.firstTurnOfRound,
+    };
+
+OpeningAttemptSnapshot _decodeOpeningSnapshot(dynamic value) {
+  final map = _map(value);
+  final rawOpeningIds = _list(map['openingMeldCardIds']);
+  final openingIds = rawOpeningIds
+      .map((ids) => (_list(ids)).map(_int).toList(growable: false))
+      .toList(growable: false);
+  final pickedUp = map['pickedUpDiscardCard'];
+  return OpeningAttemptSnapshot(
+    playerIndex: _int(map['playerIndex']),
+    turnId: _int(map['turnId']),
+    hand: (_list(map['hand'])).map(_decodeCard).toList(),
+    melds: (_list(map['melds'])).map(_decodeMeld).toList(),
+    hasOpened: _bool(map['hasOpened']),
+    openingState: _openingState(map['openingState']),
+    openingPoints: _int(map['openingPoints']),
+    openingMeldCardIds: openingIds,
+    drawSource: _drawSource(map['drawSource']),
+    pickedUpDiscardCard: pickedUp == null ? null : _decodeCard(pickedUp),
+    discardPile: (_list(map['discardPile'])).map(_decodeCard).toList(),
+    hasDrawnThisTurn: _bool(map['hasDrawnThisTurn']),
+    firstTurnOfRound: _bool(map['firstTurnOfRound']),
+  );
+}
+
+bool _isUsableOpeningSnapshot(
+  OpeningAttemptSnapshot snapshot, {
+  required int playerCount,
+  required int currentPlayerIndex,
+  required int turnId,
+}) {
+  if (snapshot.playerIndex < 0 || snapshot.playerIndex >= playerCount ||
+      snapshot.playerIndex != currentPlayerIndex || snapshot.turnId != turnId ||
+      snapshot.hasOpened || snapshot.openingState == OpeningState.completed ||
+      snapshot.drawSource == OpeningDrawSource.none) {
+    return false;
+  }
+  if (snapshot.drawSource == OpeningDrawSource.stock &&
+      !snapshot.hasDrawnThisTurn) {
+    return false;
+  }
+  if (snapshot.drawSource == OpeningDrawSource.discard &&
+      snapshot.hasDrawnThisTurn) {
+    return false;
+  }
+  if (snapshot.drawSource == OpeningDrawSource.discard &&
+      snapshot.pickedUpDiscardCard == null) {
+    return false;
+  }
+  final ids = <int>{};
+  for (final card in snapshot.hand) {
+    if (!ids.add(card.id)) return false;
+  }
+  for (final meld in snapshot.melds) {
+    for (final card in meld.cards) {
+      if (!ids.add(card.id)) return false;
+    }
+    for (final entry in meld.jokerAssignments.entries) {
+      if (!meld.cards.any((card) => card.isJoker && card.id == entry.key) ||
+          entry.value.jokerId != entry.key ||
+          entry.value.rank < 1 || entry.value.rank > 13) {
+        return false;
+      }
+    }
+  }
+  for (final card in snapshot.discardPile) {
+    if (!ids.add(card.id)) return false;
+  }
+  if (snapshot.drawSource == OpeningDrawSource.discard &&
+      (snapshot.discardPile.isEmpty ||
+          snapshot.pickedUpDiscardCard!.id != snapshot.discardPile.last.id)) {
+    return false;
+  }
+  return true;
+}
+
+OpeningState _openingState(dynamic value) {
+  if (value is! String) return OpeningState.notStarted;
+  try {
+    return OpeningState.values.byName(value);
+  } on ArgumentError {
+    return OpeningState.notStarted;
+  }
+}
+
+OpeningDrawSource _drawSource(dynamic value) {
+  if (value is! String) return OpeningDrawSource.none;
+  try {
+    return OpeningDrawSource.values.byName(value);
+  } on ArgumentError {
+    return OpeningDrawSource.none;
+  }
 }
 
 Meld _decodeMeld(dynamic value) {

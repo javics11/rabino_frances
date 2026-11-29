@@ -10,6 +10,7 @@ import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/services/game_persistence.dart';
 import 'package:rabino_frances/services/game_factory.dart';
+import 'package:rabino_frances/services/game_service.dart';
 
 void main() {
   test('legacy schema-v1 cards reconstruct physical deck identity', () async {
@@ -73,6 +74,81 @@ void main() {
       CardDeck.red,
       CardDeck.blue,
     ]);
+  });
+
+  test('persistence preserves an incomplete stock opening for cancellation', () async {
+    SharedPreferences.setMockInitialValues({});
+    final game = Game(
+      deck: Deck(),
+      players: [Player('You'), Player('Evaristo')],
+    )
+      ..firstTurnOfRound = false
+      ..turnId = 4;
+    game.currentPlayer.hand.addAll([
+      const CardModel(id: 700, rank: 1, suit: SpanishSuit.bastos),
+    ]);
+    final service = GameService(game: game);
+    expect(service.drawFromDeck(), isTrue);
+    final postDrawIds = game.currentPlayer.hand.map((card) => card.id).toList();
+    game.currentPlayer.hand.addAll([
+      const CardModel(id: 703, rank: 7, suit: SpanishSuit.oros),
+      const CardModel(id: 704, rank: 8, suit: SpanishSuit.oros),
+      const CardModel(id: 705, rank: 9, suit: SpanishSuit.oros),
+    ]);
+    expect(service.createMeld([2, 3, 4]), isTrue);
+    final persistence = const SharedPreferencesGamePersistence();
+    await persistence.saveGame(game);
+    final restored = await persistence.loadGame();
+
+    expect(restored, isNotNull);
+    expect(restored!.turnId, 4);
+    expect(restored.openingAttemptSnapshot, isNotNull);
+    expect(restored.currentPlayer.openingState, OpeningState.inProgress);
+    expect(restored.currentPlayer.openingPoints, 24);
+    expect(restored.openingAttemptSnapshot!.hand.map((card) => card.id), postDrawIds);
+
+    final restoredService = GameService(game: restored);
+    expect(restoredService.canCancelOpening(), isTrue);
+    expect(restoredService.cancelOpening(), isTrue);
+    expect(restored.currentPlayer.hand.map((card) => card.id), postDrawIds);
+    expect(restored.currentPlayer.melds, isEmpty);
+    expect(restored.hasDrawnThisTurn, isTrue);
+    expect(restored.deck.cards.length, game.deck.cards.length);
+  });
+
+  test('persistence preserves an immediate discard pickup for cancellation', () async {
+    SharedPreferences.setMockInitialValues({});
+    final game = Game(
+      deck: Deck(),
+      players: [Player('You'), Player('Evaristo')],
+    )..firstTurnOfRound = false;
+    final pickedUp = const CardModel(
+      id: 710,
+      rank: 7,
+      suit: SpanishSuit.bastos,
+      deck: CardDeck.blue,
+    );
+    game.discardPile.addAll([
+      const CardModel(id: 711, rank: 4, suit: SpanishSuit.oros),
+      pickedUp,
+    ]);
+    final service = GameService(game: game);
+    expect(service.drawFromDiscard(), isTrue);
+
+    final persistence = const SharedPreferencesGamePersistence();
+    await persistence.saveGame(game);
+    final restored = await persistence.loadGame();
+
+    expect(restored, isNotNull);
+    expect(restored!.openingAttemptSnapshot!.drawSource.name, 'discard');
+    expect(restored.openingAttemptSnapshot!.pickedUpDiscardCard!.id, 710);
+    final restoredService = GameService(game: restored);
+    expect(restoredService.canCancelOpening(), isTrue);
+    expect(restoredService.cancelOpening(), isTrue);
+    expect(restored.currentPlayer.hand, isEmpty);
+    expect(restored.discardPile.map((card) => card.id), [711, 710]);
+    expect(restored.hasDrawnThisTurn, isFalse);
+    expect(restored.canDraw(), isTrue);
   });
 
   for (final playerCount in [2, 3, 4]) {

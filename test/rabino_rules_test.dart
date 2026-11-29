@@ -17,6 +17,8 @@ Meld run(List<int> ranks, {SpanishSuit suit = SpanishSuit.bastos}) {
   );
 }
 
+CardModel joker(int id) => CardModel(id: id, isJoker: true);
+
 void main() {
   test('accepts ascending and descending runs', () {
     expect(
@@ -129,7 +131,160 @@ void main() {
     expect(cards, orderedEquals(original));
   });
 
-  CardModel joker(int id) => CardModel(id: id, isJoker: true);
+  test('calculates points for natural runs and groups', () {
+    expect(RabinoRules.meldPoints(run([3, 2, 1])), 6);
+    expect(RabinoRules.meldPoints(run([1, 13, 12])), 31);
+    expect(
+      RabinoRules.meldPoints(
+        run([1, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]),
+      ),
+      96,
+    );
+    expect(
+      RabinoRules.meldPoints(Meld(cards: [
+        card(0, 7, SpanishSuit.bastos),
+        card(1, 7, SpanishSuit.copas),
+        card(2, 7, SpanishSuit.oros),
+      ])),
+      21,
+    );
+    expect(
+      RabinoRules.meldPoints(Meld(cards: [
+        card(0, 1, SpanishSuit.bastos),
+        card(1, 1, SpanishSuit.copas),
+        card(2, 1, SpanishSuit.oros),
+      ])),
+      33,
+    );
+  });
+
+  test('calculates assigned Joker values, totals, and opening thresholds', () {
+    final jokerRun = Meld(
+      cards: [card(0, 7, SpanishSuit.bastos), joker(1), card(2, 5, SpanishSuit.bastos)],
+      jokerAssignments: {
+        1: const JokerAssignment(
+          jokerId: 1,
+          rank: 6,
+          suit: SpanishSuit.bastos,
+        ),
+      },
+    );
+    final faceJoker = Meld(
+      cards: [card(3, 11, SpanishSuit.oros), card(4, 12, SpanishSuit.oros), joker(5)],
+      jokerAssignments: {
+        5: const JokerAssignment(jokerId: 5, rank: 13, suit: SpanishSuit.oros),
+      },
+    );
+    final lowAceJoker = Meld(
+      cards: [card(6, 3, SpanishSuit.copas), card(7, 2, SpanishSuit.copas), joker(8)],
+      jokerAssignments: {
+        8: const JokerAssignment(jokerId: 8, rank: 1, suit: SpanishSuit.copas),
+      },
+    );
+    final highAceJoker = Meld(
+      cards: [joker(11), card(9, 13, SpanishSuit.espadas), card(10, 12, SpanishSuit.espadas)],
+      jokerAssignments: {
+        11: const JokerAssignment(jokerId: 11, rank: 1, suit: SpanishSuit.espadas),
+      },
+    );
+
+    expect(RabinoRules.meldPoints(jokerRun), 18);
+    expect(RabinoRules.meldPoints(faceJoker), 30);
+    expect(RabinoRules.meldPoints(lowAceJoker), 6);
+    expect(RabinoRules.meldPoints(highAceJoker), 31);
+    expect(
+      RabinoRules.meldPoints(
+        Meld(
+          cards: [card(12, 7, SpanishSuit.bastos), joker(13), joker(14), card(15, 4, SpanishSuit.bastos)],
+          jokerAssignments: {
+            13: const JokerAssignment(jokerId: 13, rank: 6, suit: SpanishSuit.bastos),
+            14: const JokerAssignment(jokerId: 14, rank: 5, suit: SpanishSuit.bastos),
+          },
+        ),
+      ),
+      22,
+    );
+    expect(
+      RabinoRules.meldPoints(
+        Meld(cards: [
+          const CardModel(id: 16, rank: 7, suit: SpanishSuit.bastos, deck: CardDeck.red),
+          const CardModel(id: 17, rank: 7, suit: SpanishSuit.copas, deck: CardDeck.blue),
+          const CardModel(id: 18, rank: 7, suit: SpanishSuit.oros, deck: CardDeck.red),
+        ]),
+      ),
+      21,
+    );
+    expect(RabinoRules.totalMeldPoints([run([10, 11, 12, 13, 1]), run([7, 6, 5, 4, 3, 2])]), 78);
+    expect(RabinoRules.totalMeldPoints([run([7, 6, 5, 4, 3, 2])]), 27);
+    expect(
+      RabinoRules.totalMeldPoints([
+        Meld(cards: [
+          card(20, 8, SpanishSuit.bastos),
+          card(21, 8, SpanishSuit.copas),
+          card(22, 8, SpanishSuit.oros),
+        ]),
+        run([5, 4, 3, 2, 1]),
+        Meld(cards: [
+          card(30, 4, SpanishSuit.bastos),
+          card(31, 4, SpanishSuit.copas),
+          card(32, 4, SpanishSuit.oros),
+        ]),
+      ]),
+      51,
+    );
+    expect(
+      RabinoRules.totalMeldPoints([
+        Meld(cards: [
+          card(40, 8, SpanishSuit.bastos),
+          card(41, 8, SpanishSuit.copas),
+          card(42, 8, SpanishSuit.oros),
+        ]),
+        run([5, 4, 3, 2]),
+        Meld(cards: [
+          card(50, 4, SpanishSuit.bastos),
+          card(51, 4, SpanishSuit.copas),
+          card(52, 4, SpanishSuit.oros),
+        ]),
+      ]),
+      50,
+    );
+    expect(
+      RabinoRules.totalMeldPoints([
+        run([10, 11, 12, 13, 1]),
+        run([7, 6, 5, 4, 3, 2, 1]),
+      ]),
+      greaterThan(51),
+    );
+  });
+
+  test('rejects invalid or incomplete point contexts', () {
+    expect(RabinoRules.meldPoints(run([5, 7, 6])), isNull);
+    expect(
+      RabinoRules.meldPoints(Meld(cards: [
+        card(0, 7, SpanishSuit.bastos),
+        joker(1),
+        card(2, 5, SpanishSuit.bastos),
+      ])),
+      isNull,
+    );
+    expect(
+      RabinoRules.meldPoints(Meld(
+        cards: [card(0, 7, SpanishSuit.bastos), joker(1), card(2, 5, SpanishSuit.bastos)],
+        jokerAssignments: {
+          1: const JokerAssignment(jokerId: 1, rank: 7, suit: SpanishSuit.bastos),
+        },
+      )),
+      isNull,
+    );
+    expect(
+      RabinoRules.meldPoints(Meld(cards: [
+        card(0, 7, SpanishSuit.bastos),
+        card(1, 7, SpanishSuit.bastos),
+        card(2, 7, SpanishSuit.copas),
+      ])),
+      isNull,
+    );
+  });
 
   test('resolves the required joker run positions', () {
     final cases = <List<CardModel>>[

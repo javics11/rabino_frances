@@ -56,6 +56,97 @@ class RabinoRules {
 
   static RabinoMeldValidationResult validateMeld(Meld meld) => resolveMeld(meld);
 
+  /// Returns the points represented by a valid meld, or null when the meld is
+  /// invalid or a Joker does not have a consistent contextual assignment.
+  static int? meldPoints(Meld meld) {
+    final resolved = resolveMeld(
+      meld,
+      existingAssignments: meld.jokerAssignments,
+    );
+    if (!resolved.isValid) return null;
+
+    final jokers = meld.cards.where((card) => card.isJoker).toList();
+    if (meld.jokerAssignments.length != jokers.length) return null;
+    for (final joker in jokers) {
+      final supplied = meld.jokerAssignments[joker.id];
+      final expected = resolved.jokerAssignments[joker.id];
+      if (supplied == null || expected == null ||
+          supplied.rank != expected.rank || supplied.suit != expected.suit) {
+        return null;
+      }
+    }
+
+    if (resolved.type == RabinoMeldValidation.validGroup) {
+      final rank = meld.cards.firstWhere((card) => !card.isJoker).rank;
+      if (rank == null) return null;
+      return meld.cards.length * _rankPoints(rank, aceHigh: rank == 1);
+    }
+
+    final ranks = _resolvedRunRanks(meld.cards, meld.jokerAssignments);
+    if (ranks == null) return null;
+    var points = 0;
+    for (int index = 0; index < ranks.length; index++) {
+      final rank = ranks[index];
+      final aceHigh = rank == 1 &&
+          ((index == 0 && ranks.length > 1 && ranks[1] == 13) ||
+              (index == ranks.length - 1 && ranks[index - 1] == 13));
+      points += _rankPoints(rank, aceHigh: aceHigh);
+    }
+    return points;
+  }
+
+  /// Returns the combined points for valid melds, or null if any meld is
+  /// invalid or has incomplete/inconsistent Joker context.
+  static int? totalMeldPoints(Iterable<Meld> melds) {
+    var total = 0;
+    for (final meld in melds) {
+      final points = meldPoints(meld);
+      if (points == null) return null;
+      total += points;
+    }
+    return total;
+  }
+
+  static int _rankPoints(int rank, {required bool aceHigh}) {
+    if (rank == 1) return aceHigh ? 11 : 1;
+    return rank <= 10 ? rank : 10;
+  }
+
+  static List<int>? _resolvedRunRanks(
+    List<CardModel> cards,
+    Map<int, JokerAssignment> fixed,
+  ) {
+    final natural = cards.where((card) => !card.isJoker).toList();
+    if (natural.isEmpty) return null;
+    final suit = natural.first.suit;
+    if (suit == null || natural.any((card) => card.suit != suit)) return null;
+
+    for (final descending in [false, true]) {
+      for (int start = 1; start <= 13; start++) {
+        final ranks = _sequence(start, cards.length, descending);
+        if (ranks == null) continue;
+        var valid = true;
+        for (int index = 0; index < cards.length; index++) {
+          final card = cards[index];
+          final rank = ranks[index];
+          if (card.isJoker) {
+            final assignment = fixed[card.id];
+            if (assignment == null || assignment.rank != rank ||
+                (assignment.suit != null && assignment.suit != suit)) {
+              valid = false;
+              break;
+            }
+          } else if (card.rank != rank) {
+            valid = false;
+            break;
+          }
+        }
+        if (valid) return ranks;
+      }
+    }
+    return null;
+  }
+
   static MeldAdditionResult resolveAddCardsToMeld(
     Meld existing,
     List<CardModel> additions,

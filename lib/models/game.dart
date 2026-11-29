@@ -2,6 +2,7 @@ import 'card.dart';
 import 'deck.dart';
 import 'player.dart';
 import 'meld.dart';
+import 'opening_attempt_snapshot.dart';
 import '../rules/rabino_rules.dart';
 
 class MeldCreationResult {
@@ -18,10 +19,13 @@ class Game {
   final List<CardModel> discardPile = [];
 
   int currentPlayerIndex = 0;
+  int turnId = 0;
 
   bool firstTurnOfRound = true;
 
   bool hasDrawnThisTurn = false;
+
+  OpeningAttemptSnapshot? openingAttemptSnapshot;
 
   Game({required this.deck, required this.players});
 
@@ -34,8 +38,10 @@ class Game {
     )
       ..discardPile.addAll(discardPile)
       ..currentPlayerIndex = currentPlayerIndex
+      ..turnId = turnId
       ..firstTurnOfRound = firstTurnOfRound
-      ..hasDrawnThisTurn = hasDrawnThisTurn;
+      ..hasDrawnThisTurn = hasDrawnThisTurn
+      ..openingAttemptSnapshot = openingAttemptSnapshot?.copy();
   }
 
   void restoreFrom(Game snapshot) {
@@ -49,12 +55,20 @@ class Game {
       ..clear()
       ..addAll(snapshot.discardPile);
     currentPlayerIndex = snapshot.currentPlayerIndex;
+    turnId = snapshot.turnId;
     firstTurnOfRound = snapshot.firstTurnOfRound;
     hasDrawnThisTurn = snapshot.hasDrawnThisTurn;
+    openingAttemptSnapshot = snapshot.openingAttemptSnapshot?.copy();
   }
 
   static Player _copyPlayer(Player source) {
-    final copy = Player(source.name)..hasOpened = source.hasOpened;
+    final copy = Player(source.name)
+      ..hasOpened = source.hasOpened
+      ..openingState = source.openingState
+      ..openingPoints = source.openingPoints
+      ..openingMeldCardIds.addAll(
+        source.openingMeldCardIds.map((ids) => List<int>.of(ids)),
+      );
     copy.hand.addAll(source.hand);
     copy.melds.addAll(source.melds.map((meld) => Meld(
           cards: List.of(meld.cards),
@@ -78,35 +92,46 @@ class Game {
   }
 
   bool canDraw() {
-    return !firstTurnOfRound && !hasDrawnThisTurn;
+    return !firstTurnOfRound &&
+        !hasDrawnThisTurn &&
+        currentPlayer.openingState != OpeningState.inProgress;
   }
 
   bool canDiscard() {
-    return firstTurnOfRound || hasDrawnThisTurn;
+    return (firstTurnOfRound || hasDrawnThisTurn) &&
+        currentPlayer.openingState != OpeningState.inProgress;
   }
 
   void drawCard() {
-    if (deck.cards.isEmpty) {
+    if (!canDraw() || deck.cards.isEmpty) {
       return;
     }
 
     currentPlayer.hand.add(deck.cards.removeLast());
 
     hasDrawnThisTurn = true;
+    _captureOpeningAttempt(OpeningDrawSource.stock);
   }
 
   void drawFromDiscard() {
-    if (discardPile.isEmpty) {
+    if (!canDraw() || discardPile.isEmpty) {
       return;
     }
 
+    final pickedUp = discardPile.last;
+    _captureOpeningAttempt(
+      OpeningDrawSource.discard,
+      pickedUpDiscardCard: pickedUp,
+    );
     currentPlayer.hand.add(discardPile.removeLast());
 
     hasDrawnThisTurn = true;
   }
 
   void discardCard(int handIndex) {
-    if (handIndex < 0 || handIndex >= currentPlayer.hand.length) {
+    if (!canDiscard() ||
+        handIndex < 0 ||
+        handIndex >= currentPlayer.hand.length) {
       return;
     }
 
@@ -152,6 +177,12 @@ class Game {
       return MeldCreationResult(arrangement.status);
     }
 
+    if (!player.hasOpened &&
+        openingAttemptSnapshot == null &&
+        hasDrawnThisTurn) {
+      _captureOpeningAttempt(OpeningDrawSource.stock);
+    }
+
     final newMeld = Meld(
       cards: List.of(arrangement.cards),
       jokerAssignments: arrangement.jokerAssignments,
@@ -165,6 +196,12 @@ class Game {
     for (final index in indexes.reversed) {
       player.hand.removeAt(index);
     }
+
+    if (!player.hasOpened) {
+      final points = RabinoRules.meldPoints(newMeld);
+      if (points != null) player.recordOpeningMeld(newMeld, points);
+    }
+    _clearCompletedOpeningAttempt();
 
     return const MeldCreationResult(MeldArrangementStatus.unique);
   }
@@ -184,7 +221,15 @@ class Game {
       return false;
     }
 
+    if (!player.hasOpened &&
+        (player.openingState != OpeningState.inProgress ||
+            !player.isOpeningMeld(player.melds[meldIndex]))) {
+      return false;
+    }
+
     final meld = player.melds[meldIndex];
+    final pointsBefore = !player.hasOpened ? RabinoRules.meldPoints(meld) : null;
+    if (!player.hasOpened && pointsBefore == null) return false;
     final targetIndex = insertionIndex ?? meld.cards.length;
 
     if (targetIndex < 0 || targetIndex > meld.cards.length) {
@@ -255,15 +300,27 @@ class Game {
       return false;
     }
 
-    for (final index in indexes.reversed) {
-      player.hand.removeAt(index);
-    }
-
     final finalCards = <CardModel>[];
     for (int index = 0; index < candidateCards.length; index++) {
       if (!retrievedIndexes.contains(index)) {
         finalCards.add(candidateCards[index]);
       }
+    }
+    final updatedMeld = Meld(
+      cards: finalCards,
+      jokerAssignments: resolution.jokerAssignments,
+    );
+    final pointsAfter = !player.hasOpened
+        ? RabinoRules.meldPoints(updatedMeld)
+        : null;
+    if (!player.hasOpened && pointsAfter == null) return false;
+    final additionalPoints = !player.hasOpened
+        ? pointsAfter! - pointsBefore!
+        : 0;
+    if (!player.hasOpened && additionalPoints < 0) return false;
+
+    for (final index in indexes.reversed) {
+      player.hand.removeAt(index);
     }
     meld.cards
       ..clear()
@@ -274,6 +331,11 @@ class Game {
     for (final index in retrievedIndexes) {
       player.hand.add(candidateCards[index]);
     }
+
+    if (!player.hasOpened) {
+      player.recordOpeningExtension(updatedMeld, additionalPoints);
+    }
+    _clearCompletedOpeningAttempt();
 
     return true;
   }
@@ -303,6 +365,13 @@ class Game {
     List<int> handIndexes,
     MeldAdditionAlternative alternative,
   ) {
+    if (!currentPlayer.hasOpened &&
+        (currentPlayer.openingState != OpeningState.inProgress ||
+            meldIndex < 0 ||
+            meldIndex >= currentPlayer.melds.length ||
+            !currentPlayer.isOpeningMeld(currentPlayer.melds[meldIndex]))) {
+      return false;
+    }
     final resolved = resolveAddCardsToMeld(meldIndex, handIndexes);
     if (resolved == null) return false;
     final match = resolved.alternatives.where(
@@ -313,6 +382,20 @@ class Game {
     final indexes = handIndexes.toList()..sort();
     final player = currentPlayer;
     final meld = player.melds[meldIndex];
+    final pointsBefore = !player.hasOpened ? RabinoRules.meldPoints(meld) : null;
+    if (!player.hasOpened && pointsBefore == null) return false;
+    final updatedMeld = Meld(
+      cards: alternative.cards,
+      jokerAssignments: alternative.jokerAssignments,
+    );
+    final pointsAfter = !player.hasOpened
+        ? RabinoRules.meldPoints(updatedMeld)
+        : null;
+    if (!player.hasOpened && pointsAfter == null) return false;
+    final additionalPoints = !player.hasOpened
+        ? pointsAfter! - pointsBefore!
+        : 0;
+    if (!player.hasOpened && additionalPoints < 0) return false;
     final addedIds = indexes.map((index) => player.hand[index].id).toSet();
     final retrievedIds = alternative.retrievedJokers.map((card) => card.id).toSet();
 
@@ -329,6 +412,9 @@ class Game {
       if (!addedIds.contains(card.id) && retrievedIds.contains(card.id)) {
         player.hand.add(card);
       }
+    }
+    if (!player.hasOpened) {
+      player.recordOpeningExtension(updatedMeld, additionalPoints);
     }
     return true;
   }
@@ -381,11 +467,110 @@ class Game {
     return true;
   }
 
-  void endTurn() {
+  bool endTurn() {
+    if (currentPlayer.openingState == OpeningState.inProgress &&
+        !currentPlayer.hasOpened) {
+      return false;
+    }
     hasDrawnThisTurn = false;
+    openingAttemptSnapshot = null;
 
     firstTurnOfRound = false;
+    turnId++;
 
     currentPlayerIndex = (currentPlayerIndex + 1) % players.length;
+    return true;
   }
+
+  bool canCancelOpening() {
+    final snapshot = openingAttemptSnapshot;
+    if (snapshot == null || snapshot.playerIndex != currentPlayerIndex ||
+        snapshot.turnId != turnId || currentPlayer.hasOpened ||
+        !hasDrawnThisTurn) {
+      return false;
+    }
+
+    switch (snapshot.drawSource) {
+      case OpeningDrawSource.stock:
+        return snapshot.hasDrawnThisTurn &&
+            snapshot.openingState == OpeningState.notStarted &&
+            currentPlayer.openingState == OpeningState.inProgress;
+      case OpeningDrawSource.discard:
+        final pickedUp = snapshot.pickedUpDiscardCard;
+        return !snapshot.hasDrawnThisTurn &&
+            snapshot.openingState == OpeningState.notStarted &&
+            pickedUp != null && _currentPlayerCardCount(pickedUp.id) == 1;
+      case OpeningDrawSource.none:
+        return false;
+    }
+  }
+
+  bool cancelOpening() {
+    if (!canCancelOpening()) return false;
+    final snapshot = openingAttemptSnapshot!;
+    final player = currentPlayer;
+
+    player.hand
+      ..clear()
+      ..addAll(snapshot.hand);
+    player.melds
+      ..clear()
+      ..addAll(snapshot.melds.map(_copyMeld));
+    player.hasOpened = snapshot.hasOpened;
+    player.openingState = snapshot.openingState;
+    player.openingPoints = snapshot.openingPoints;
+    player.openingMeldCardIds
+      ..clear()
+      ..addAll(snapshot.openingMeldCardIds.map(List<int>.of));
+
+    if (snapshot.drawSource == OpeningDrawSource.discard) {
+      discardPile
+        ..clear()
+        ..addAll(snapshot.discardPile);
+    }
+    hasDrawnThisTurn = snapshot.drawSource == OpeningDrawSource.stock;
+    openingAttemptSnapshot = null;
+    return true;
+  }
+
+  void _captureOpeningAttempt(
+    OpeningDrawSource source, {
+    CardModel? pickedUpDiscardCard,
+  }) {
+    if (currentPlayer.hasOpened || openingAttemptSnapshot != null) return;
+    final player = currentPlayer;
+    openingAttemptSnapshot = OpeningAttemptSnapshot(
+      playerIndex: currentPlayerIndex,
+      turnId: turnId,
+      hand: player.hand,
+      melds: player.melds,
+      hasOpened: player.hasOpened,
+      openingState: player.openingState,
+      openingPoints: player.openingPoints,
+      openingMeldCardIds: player.openingMeldCardIds,
+      drawSource: source,
+      pickedUpDiscardCard: pickedUpDiscardCard,
+      discardPile: discardPile,
+      hasDrawnThisTurn: hasDrawnThisTurn,
+      firstTurnOfRound: firstTurnOfRound,
+    );
+  }
+
+  void _clearCompletedOpeningAttempt() {
+    if (currentPlayer.hasOpened) openingAttemptSnapshot = null;
+  }
+
+  int _currentPlayerCardCount(int cardId) {
+    final handCount = currentPlayer.hand.where((card) => card.id == cardId).length;
+    final meldCount = currentPlayer.melds
+        .expand((meld) => meld.cards)
+        .where((card) => card.id == cardId)
+        .length;
+    return handCount + meldCount;
+  }
+
+  static Meld _copyMeld(Meld meld) => Meld(
+        cards: List<CardModel>.of(meld.cards),
+        jokerAssignments: meld.jokerAssignments,
+      );
 }

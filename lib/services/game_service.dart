@@ -22,6 +22,23 @@ class GameService {
     return true;
   }
 
+  bool canCancelOpening() => game.canCancelOpening();
+
+  bool cancelOpening() {
+    if (!game.canCancelOpening()) return false;
+    final turnId = game.turnId;
+    final playerIndex = game.currentPlayerIndex;
+    final success = game.cancelOpening();
+    if (!success) return false;
+
+    _undoHistory.removeWhere(
+      (snapshot) => snapshot.turnId == turnId &&
+          snapshot.currentPlayerIndex == playerIndex,
+    );
+    onChanged?.call();
+    return true;
+  }
+
   void _record(Game snapshot) {
     if (_undoHistory.length == maxUndoHistory) _undoHistory.removeAt(0);
     _undoHistory.add(snapshot);

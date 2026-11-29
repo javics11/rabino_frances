@@ -9,6 +9,7 @@ import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/screens/game_screen.dart';
 import 'package:rabino_frances/services/game_factory.dart';
+import 'package:rabino_frances/services/game_service.dart';
 import 'package:rabino_frances/widgets/card_back_widget.dart';
 import 'package:rabino_frances/widgets/card_widget.dart';
 import 'package:rabino_frances/widgets/compact_ai_status.dart';
@@ -108,6 +109,32 @@ Future<void> _pumpFourPlayerBoard(
 }
 
 void main() {
+  testWidgets('cancel opening replaces Undo and restores the hand', (tester) async {
+    final game = _threePlayerGame(humanCardCount: 3, includeMelds: false);
+    game.firstTurnOfRound = false;
+    final service = GameService(game: game);
+    expect(service.drawFromDeck(), isTrue);
+    expect(service.createMeld([0, 1, 2]), isTrue);
+
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(home: GameScreen(game: game)));
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('cancel-opening-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('undo-button')), findsNothing);
+    expect(find.byKey(const ValueKey('human-meld-area')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('cancel-opening-button')));
+    await tester.pump();
+
+    expect(find.byKey(const ValueKey('cancel-opening-button')), findsNothing);
+    expect(find.byKey(const ValueKey('undo-button')), findsOneWidget);
+    expect(game.currentPlayer.melds, isEmpty);
+    expect(game.currentPlayer.hand.length, 4);
+    expect(game.hasDrawnThisTurn, isTrue);
+  });
+
   testWidgets('four-player board renders all seats, melds, and centred piles', (
     tester,
   ) async {

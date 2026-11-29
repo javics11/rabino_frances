@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:rabino_frances/screens/game_screen.dart';
 import 'package:rabino_frances/screens/home_screen.dart';
 import 'package:rabino_frances/services/game_persistence.dart';
 import 'package:rabino_frances/services/game_factory.dart';
 import 'package:rabino_frances/services/player_name_settings.dart';
+import 'package:rabino_frances/services/game_service.dart';
+import 'package:rabino_frances/models/card.dart';
+import 'package:rabino_frances/models/player.dart';
+import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/widgets/meld_orientation.dart';
 
 void main() {
@@ -109,6 +114,65 @@ void main() {
     expect(find.byType(GameScreen), findsOneWidget);
   });
 
+  testWidgets('Continue restores an incomplete opening and Cancel Opening', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const persistence = SharedPreferencesGamePersistence();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          persistence: persistence,
+          playerNameSettings: InMemoryPlayerNameSettings(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('new-game-button')));
+    await tester.pumpAndSettle();
+
+    final liveScreen = tester.widget<GameScreen>(find.byType(GameScreen));
+    final game = liveScreen.game;
+    game.firstTurnOfRound = false;
+    game.currentPlayer.hand
+      ..clear()
+      ..add(const CardModel(id: 800, rank: 1, suit: SpanishSuit.bastos));
+    final service = GameService(game: game);
+    expect(service.drawFromDeck(), isTrue);
+    final postDrawIds = game.currentPlayer.hand.map((card) => card.id).toList();
+    game.currentPlayer.hand.addAll([
+      const CardModel(id: 801, rank: 7, suit: SpanishSuit.oros),
+      const CardModel(id: 802, rank: 8, suit: SpanishSuit.oros),
+      const CardModel(id: 803, rank: 9, suit: SpanishSuit.oros),
+    ]);
+    expect(service.createMeld([2, 3, 4]), isTrue);
+    expect(game.currentPlayer.openingState, OpeningState.inProgress);
+    expect(game.openingAttemptSnapshot, isNotNull);
+    expect(service.canCancelOpening(), isTrue);
+    Navigator.of(tester.element(find.byType(GameScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(HomeScreen), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('continue-game-button')));
+    await tester.pumpAndSettle();
+
+    final restoredScreen = tester.widget<GameScreen>(find.byType(GameScreen));
+    final restored = restoredScreen.game;
+    expect(restored.currentPlayer.openingState, OpeningState.inProgress);
+    expect(restored.currentPlayer.openingPoints, 24);
+    expect(restored.openingAttemptSnapshot, isNotNull);
+    expect(restored.openingAttemptSnapshot!.hand.map((card) => card.id), postDrawIds);
+    expect(find.byKey(const ValueKey('cancel-opening-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('undo-button')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('cancel-opening-button')));
+    await tester.pump();
+
+    expect(restored.currentPlayer.melds, isEmpty);
+    expect(restored.currentPlayer.hand.map((card) => card.id), postDrawIds);
+    expect(restored.hasDrawnThisTurn, isTrue);
+    expect(find.byKey(const ValueKey('cancel-opening-button')), findsNothing);
+  });
+
   testWidgets('selected three-player count reaches game creation', (tester) async {
     final persistence = InMemoryGamePersistence();
     await tester.pumpWidget(
@@ -211,5 +275,56 @@ void main() {
     expect(identical(newScreen.game, oldGame), isFalse);
     expect(newScreen.initialMeldOrientation, MeldOrientation.horizontal);
     expect(identical(newScreen.playerNameSettings, names), isTrue);
+  });
+
+  testWidgets('New Game cannot be overwritten by the outgoing route save', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    const persistence = SharedPreferencesGamePersistence();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          persistence: persistence,
+          playerNameSettings: InMemoryPlayerNameSettings(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('new-game-button')));
+    await tester.pumpAndSettle();
+
+    final gameA = tester.widget<GameScreen>(find.byType(GameScreen)).game;
+    gameA.currentPlayer.hand.clear();
+    await persistence.saveGame(gameA);
+
+    await tester.tap(find.byKey(const ValueKey('options-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nueva partida'));
+    await tester.pumpAndSettle();
+
+    final gameB = tester.widget<GameScreen>(find.byType(GameScreen)).game;
+    expect(identical(gameB, gameA), isFalse);
+    final gameBHandIds = gameB.currentPlayer.hand.map((card) => card.id).toList();
+    final gameBDeckIds = gameB.deck.cards.map((card) => card.id).toList();
+    final gameBDiscardIds = gameB.discardPile.map((card) => card.id).toList();
+    final gameBPlayerNames = gameB.players.map((player) => player.name).toList();
+    final gameBCurrentPlayerIndex = gameB.currentPlayerIndex;
+    final gameBFirstTurnOfRound = gameB.firstTurnOfRound;
+    final gameBHasDrawnThisTurn = gameB.hasDrawnThisTurn;
+
+    Navigator.of(tester.element(find.byType(GameScreen))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('continue-game-button')));
+    await tester.pumpAndSettle();
+
+    final restored = tester.widget<GameScreen>(find.byType(GameScreen)).game;
+    expect(restored.currentPlayer.hand.map((card) => card.id), gameBHandIds);
+    expect(restored.deck.cards.map((card) => card.id), gameBDeckIds);
+    expect(restored.discardPile.map((card) => card.id), gameBDiscardIds);
+    expect(restored.players.map((player) => player.name), gameBPlayerNames);
+    expect(restored.currentPlayerIndex, gameBCurrentPlayerIndex);
+    expect(restored.firstTurnOfRound, gameBFirstTurnOfRound);
+    expect(restored.hasDrawnThisTurn, gameBHasDrawnThisTurn);
   });
 }

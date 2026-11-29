@@ -71,6 +71,8 @@ class _GameScreenState extends State<GameScreen> {
   late GameService gameService;
   late AiService aiService;
   final GlobalKey discardPileKey = GlobalKey();
+  Future<void> _pendingSave = Future<void>.value();
+  bool _isReplacingRoute = false;
 
   final GlobalKey aiMeldAreaKey = GlobalKey();
   final GlobalKey playerMeldAreaKey = GlobalKey();
@@ -115,7 +117,14 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _persistGame() {
-    widget.persistence.saveGame(widget.game);
+    final snapshot = widget.game.deepCopy();
+    _pendingSave = _pendingSave.then((_) async {
+      try {
+        await widget.persistence.saveGame(snapshot);
+      } catch (error, stackTrace) {
+        debugPrint('Failed to save game: $error\n$stackTrace');
+      }
+    });
   }
 
   void _sortByRank() {
@@ -148,25 +157,35 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   Future<void> _newGame() async {
-    final names = await widget.playerNameSettings.load();
-    final newGame = GameFactory.createNewGame(
-      playerCount: widget.game.players.length,
-      names: names,
-    );
-    await widget.persistence.saveGame(newGame);
-    if (!mounted) return;
+    _isReplacingRoute = true;
+    try {
+      await _pendingSave;
+      final names = await widget.playerNameSettings.load();
+      final newGame = GameFactory.createNewGame(
+        playerCount: widget.game.players.length,
+        names: names,
+      );
+      await widget.persistence.saveGame(newGame);
+      if (!mounted) {
+        _isReplacingRoute = false;
+        return;
+      }
 
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => GameScreen(
-          game: newGame,
-          initialMeldOrientation: meldOrientation,
-          persistence: widget.persistence,
-          playerNameSettings: widget.playerNameSettings,
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => GameScreen(
+            game: newGame,
+            initialMeldOrientation: meldOrientation,
+            persistence: widget.persistence,
+            playerNameSettings: widget.playerNameSettings,
+          ),
         ),
-      ),
-    );
+      );
+    } catch (_) {
+      _isReplacingRoute = false;
+      rethrow;
+    }
   }
 
   Widget _buildOptionsMenu() {
@@ -203,6 +222,18 @@ class _GameScreenState extends State<GameScreen> {
       hoveredMeldBefore = null;
       newMeldInsertionIndex = null;
       newMeldInsertionRow = null;
+    });
+  }
+
+  void _cancelOpening() {
+    if (!gameService.cancelOpening()) return;
+    setState(() {
+      selectedCardIndexes.clear();
+      hoveredMeldIndex = null;
+      hoveredMeldBefore = null;
+      newMeldInsertionIndex = null;
+      newMeldInsertionRow = null;
+      _activeDragHandIndexes = null;
     });
   }
 
@@ -287,6 +318,29 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
+  void _showOpeningWarning({required bool incompleteOpening}) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          incompleteOpening
+              ? '¡Completa primero tu apertura de 51 puntos!'
+              : 'Debes abrir con al menos 51 puntos antes de añadir cartas a otras jugadas.',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  bool get _openingIsIncomplete =>
+      !widget.game.currentPlayer.hasOpened &&
+      widget.game.currentPlayer.openingState == OpeningState.inProgress;
+
+  bool _isIneligibleOpeningMeld(int meldIndex) {
+    final player = widget.game.currentPlayer;
+    return !player.hasOpened &&
+        !player.isOpeningMeld(player.melds[meldIndex]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final player = widget.game.players.first;
@@ -321,8 +375,12 @@ class _GameScreenState extends State<GameScreen> {
       }
     }
 
-    return Scaffold(
-      body: SafeArea(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop && !_isReplacingRoute) _persistGame();
+      },
+      child: Scaffold(
+        body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
           if (widget.game.players.length == 4) {
@@ -712,6 +770,12 @@ class _GameScreenState extends State<GameScreen> {
                 );
 
                 if (dropResult.type == DropTargetType.discardPile) {
+                  if (draggedCards.length == 1 &&
+                      !widget.game.canDiscard() &&
+                      _openingIsIncomplete) {
+                    _showOpeningWarning(incompleteOpening: true);
+                    return;
+                  }
                   setState(() {
                     if (widget.game.canDiscard() &&
                         widget.game.currentPlayerIndex == 0) {
@@ -728,6 +792,10 @@ class _GameScreenState extends State<GameScreen> {
 
                 if (dropResult.type == DropTargetType.existingMeld) {
                   final meldIndex = dropResult.meldIndex!;
+                  if (_isIneligibleOpeningMeld(meldIndex)) {
+                    _showOpeningWarning(incompleteOpening: false);
+                    return;
+                  }
                   final result = gameService.resolveAddCardsToMeld(
                     meldIndex,
                     handIndexes,
@@ -821,6 +889,7 @@ class _GameScreenState extends State<GameScreen> {
             ],
           );
           },
+        ),
         ),
       ),
     );
@@ -1407,15 +1476,28 @@ class _GameScreenState extends State<GameScreen> {
           ),
           const SizedBox(height: interButtonGap),
           ElevatedButton(
-            key: const ValueKey('undo-button'),
+            key: ValueKey(
+              gameService.canCancelOpening()
+                  ? 'cancel-opening-button'
+                  : 'undo-button',
+            ),
             style: controlStyle,
-            onPressed: gameService.canUndo ? _undo : null,
-            child: compactControls
-                ? const Tooltip(
-                    message: 'Undo',
-                    child: Icon(Icons.undo),
+            onPressed: gameService.canCancelOpening()
+                ? _cancelOpening
+                : gameService.canUndo
+                    ? _undo
+                    : null,
+            child: gameService.canCancelOpening()
+                ? const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text('Cancelar apertura'),
                   )
-                : const Text('Undo'),
+                : compactControls
+                    ? const Tooltip(
+                        message: 'Undo',
+                        child: Icon(Icons.undo),
+                      )
+                    : const Text('Undo'),
           ),
         ],
       ),
@@ -1441,6 +1523,10 @@ class _GameScreenState extends State<GameScreen> {
 
   void _handleHumanMeldTap(int meldIndex, Offset position) {
     if (widget.game.currentPlayerIndex != 0 || selectedCardIndexes.isEmpty) {
+      return;
+    }
+    if (_isIneligibleOpeningMeld(meldIndex)) {
+      _showOpeningWarning(incompleteOpening: false);
       return;
     }
     final result = gameService.resolveAddCardsToMeld(
@@ -1519,6 +1605,12 @@ class _GameScreenState extends State<GameScreen> {
       meldCardKeys: playerMeldCardKeys,
     );
     if (result.type == DropTargetType.discardPile) {
+      if (draggedCards.length == 1 &&
+          !widget.game.canDiscard() &&
+          _openingIsIncomplete) {
+        _showOpeningWarning(incompleteOpening: true);
+        return;
+      }
       setState(() {
         if (draggedCards.length == 1 &&
             widget.game.canDiscard() &&
@@ -1531,6 +1623,10 @@ class _GameScreenState extends State<GameScreen> {
     }
     if (result.type == DropTargetType.existingMeld) {
       final meldIndex = result.meldIndex!;
+      if (_isIneligibleOpeningMeld(meldIndex)) {
+        _showOpeningWarning(incompleteOpening: false);
+        return;
+      }
       final resolution = gameService.resolveAddCardsToMeld(meldIndex, handIndexes);
       if (resolution == null || !resolution.isValid) {
         _showMeldRejection();
@@ -1616,9 +1712,15 @@ class _GameScreenState extends State<GameScreen> {
         ? null
         : widget.game.deck.cards.last;
     return GestureDetector(
-      onTap: widget.game.currentPlayerIndex != 0 || !widget.game.canDraw()
+      onTap: widget.game.currentPlayerIndex != 0
           ? null
           : () {
+              if (!widget.game.canDraw()) {
+                if (_openingIsIncomplete) {
+                  _showOpeningWarning(incompleteOpening: true);
+                }
+                return;
+              }
               setState(() {
                 gameService.drawFromDeck();
               });
@@ -1657,8 +1759,13 @@ class _GameScreenState extends State<GameScreen> {
 
         setState(() {
           if (selectedCardIndexes.length == 1 &&
-              widget.game.canDiscard() &&
               widget.game.currentPlayerIndex == 0) {
+            if (!widget.game.canDiscard()) {
+              if (_openingIsIncomplete) {
+                _showOpeningWarning(incompleteOpening: true);
+              }
+              return;
+            }
             final index = selectedCardIndexes.first;
             final card = player.hand[index];
 
@@ -1675,6 +1782,11 @@ class _GameScreenState extends State<GameScreen> {
               widget.game.currentPlayerIndex == 0 &&
               widget.game.canDraw()) {
             gameService.drawFromDiscard();
+          } else if (selectedCardIndexes.isEmpty &&
+              widget.game.currentPlayerIndex == 0 &&
+              !widget.game.canDraw() &&
+              _openingIsIncomplete) {
+            _showOpeningWarning(incompleteOpening: true);
           }
         });
       },

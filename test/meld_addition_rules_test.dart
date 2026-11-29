@@ -186,6 +186,7 @@ void main() {
 
   test('Game preview validates indexes and does not mutate state', () {
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.currentPlayer.hasOpened = true;
     final cards = [c(90, 6), c(91, 5), c(92, 4)];
     final addition = c(93, 3);
     final meld = run(cards, {});
@@ -338,6 +339,7 @@ void main() {
 
   test('Game preview retrieval remains pure', () {
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.currentPlayer.hasOpened = true;
     final jokerCard = j(200);
     final meld = run([c(201, 7), jokerCard, c(202, 5)], {
       200: const JokerAssignment(jokerId: 200, rank: 6, suit: SpanishSuit.bastos),
@@ -354,6 +356,7 @@ void main() {
 
   test('Game applies a unique natural extension atomically', () {
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.currentPlayer.hasOpened = true;
     final existing = [c(401, 6), c(402, 5), c(403, 4)];
     final addition = c(404, 7);
     game.currentPlayer.melds.add(Meld(cards: List.of(existing)));
@@ -367,6 +370,7 @@ void main() {
 
   test('Game applies multiple natural additions in intended order', () {
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.currentPlayer.hasOpened = true;
     game.currentPlayer.melds.add(Meld(cards: [c(410, 7), c(411, 6), c(412, 5), c(413, 4)]));
     game.currentPlayer.hand.addAll([c(414, 3), c(415, 2)]);
     final result = game.resolveAddCardsToMeld(0, [0, 1])!;
@@ -379,6 +383,7 @@ void main() {
   test('Game selects and applies a unique left or right Joker alternative', () {
     for (final before in [true, false]) {
       final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+      game.currentPlayer.hasOpened = true;
       game.currentPlayer.melds.add(Meld(cards: [c(420, 6), c(421, 5), c(422, 4)]));
       final joker = j(before ? 423 : 424);
       game.currentPlayer.hand.add(joker);
@@ -394,6 +399,7 @@ void main() {
 
   test('Game applies a unique natural plus Joker extension', () {
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.currentPlayer.hasOpened = true;
     game.currentPlayer.melds.add(Meld(cards: [c(430, 6), c(431, 5), c(432, 4)]));
     game.currentPlayer.hand.addAll([c(433, 7), j(434)]);
     final result = game.resolveAddCardsToMeld(0, [0, 1])!;
@@ -411,6 +417,7 @@ void main() {
       440: const JokerAssignment(jokerId: 440, rank: 6, suit: SpanishSuit.bastos),
     });
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.currentPlayer.hasOpened = true;
     game.currentPlayer.melds.add(meld);
     game.currentPlayer.hand.add(c(443, 6));
     final result = game.resolveAddCardsToMeld(0, [0])!;
