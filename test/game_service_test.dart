@@ -127,6 +127,122 @@ void main() {
     expect(snapshot.discardPile, discardBefore);
     expect(snapshot.hasDrawnThisTurn, isFalse);
     expect(game.hasDrawnThisTurn, isTrue);
+    expect(game.currentPlayer.openingState, OpeningState.inProgress);
+    expect(game.currentPlayer.hasOpened, isFalse);
+    expect(game.canDiscard(), isFalse);
+    expect(game.endTurn(), isFalse);
+  });
+
+  test('discard pickup can be cancelled before the first opening meld', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    final pickedUp = testCard(951, 7);
+    game.discardPile.add(pickedUp);
+    final handBefore = List.of(game.currentPlayer.hand);
+    final discardBefore = List.of(game.discardPile);
+
+    expect(gameService.drawFromDiscard(), isTrue);
+    expect(gameService.canCancelOpening(), isTrue);
+    expect(gameService.cancelOpening(), isTrue);
+    expect(game.currentPlayer.hand, handBefore);
+    expect(game.discardPile, discardBefore);
+    expect(game.currentPlayer.openingState, OpeningState.notStarted);
+    expect(game.hasDrawnThisTurn, isFalse);
+    expect(game.canDraw(), isTrue);
+  });
+
+  test('discard pickup keeps an incomplete opening from ending the turn', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    final pickedUp = testCard(952, 7);
+    game.discardPile.add(pickedUp);
+
+    expect(gameService.drawFromDiscard(), isTrue);
+    game.currentPlayer.hand.addAll([
+      testCard(953, 7),
+      testCard(954, 8),
+      testCard(955, 9),
+    ]);
+    expect(gameService.createMeld([1, 2, 3]), isTrue);
+    expect(game.currentPlayer.openingState, OpeningState.inProgress);
+    expect(game.currentPlayer.hasOpened, isFalse);
+    expect(game.currentPlayer.openingPoints, 24);
+    expect(game.currentPlayer.melds.single.cards, isNot(contains(pickedUp)));
+    expect(gameService.discardCard(game.currentPlayer.hand.first), isFalse);
+    expect(game.endTurn(), isFalse);
+  });
+
+  test('undoing an opening meld after discard pickup keeps opening mandatory', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    final pickedUp = testCard(957, 7);
+    game.discardPile.add(pickedUp);
+
+    expect(gameService.drawFromDiscard(), isTrue);
+    game.currentPlayer.hand.addAll([
+      testCard(958, 7),
+      testCard(959, 8),
+      testCard(960, 9),
+    ]);
+    expect(gameService.createMeld([1, 2, 3]), isTrue);
+    expect(game.currentPlayer.openingState, OpeningState.inProgress);
+    expect(gameService.undo(), isTrue);
+    expect(game.currentPlayer.melds, isEmpty);
+    expect(game.currentPlayer.openingState, OpeningState.inProgress);
+    expect(game.currentPlayer.hasOpened, isFalse);
+    expect(game.canDiscard(), isFalse);
+    expect(game.endTurn(), isFalse);
+    expect(gameService.canCancelOpening(), isTrue);
+  });
+
+  test('opened players can pick up a discard without starting opening', () {
+    game.currentPlayer.hasOpened = true;
+    game.currentPlayer.openingState = OpeningState.completed;
+    game.firstTurnOfRound = false;
+    game.discardPile.add(testCard(956, 7));
+
+    expect(gameService.drawFromDiscard(), isTrue);
+    expect(game.currentPlayer.openingState, OpeningState.completed);
+    expect(game.currentPlayer.hasOpened, isTrue);
+    expect(game.openingAttemptSnapshot, isNull);
+    expect(game.canDiscard(), isTrue);
+  });
+
+  test('an unopened stock draw remains voluntary', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+
+    expect(gameService.drawFromDeck(), isTrue);
+    expect(game.currentPlayer.openingState, OpeningState.notStarted);
+    expect(game.canDiscard(), isTrue);
+    expect(gameService.discardCard(game.currentPlayer.hand.first), isTrue);
+    expect(game.currentPlayerIndex, 1);
+  });
+
+  test('discard pickup opening completes at exactly 51 points', () {
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    game.firstTurnOfRound = false;
+    final pickedUp = testCard(961, 4);
+    game.discardPile.add(pickedUp);
+
+    expect(gameService.drawFromDiscard(), isTrue);
+    game.currentPlayer.hand.addAll([
+      testCard(962, 10),
+      testCard(963, 11),
+      testCard(964, 12),
+      testCard(965, 13),
+      testCard(966, 1),
+    ]);
+    expect(gameService.createMeld([1, 2, 3, 4, 5]), isTrue);
+    expect(game.currentPlayer.openingPoints, 51);
+    expect(game.currentPlayer.openingState, OpeningState.completed);
+    expect(game.currentPlayer.hasOpened, isTrue);
+    expect(game.canDiscard(), isTrue);
   });
 
   test('opening snapshot is independent and is not overwritten by melds', () {

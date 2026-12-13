@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:rabino_frances/models/card.dart';
 import 'package:rabino_frances/models/deck.dart';
 import 'package:rabino_frances/models/game.dart';
+import 'package:rabino_frances/models/game_state.dart';
 import 'package:rabino_frances/models/meld.dart';
 import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
@@ -56,6 +57,63 @@ void main() {
     expect(game.deck.cards[3].rank, isNull);
     expect(game.deck.cards[2].suit, isNull);
     expect(game.deck.cards[3].suit, isNull);
+    expect(game.matchNumber, 1);
+    expect(game.phase, GamePhase.playing);
+    expect(game.dealerIndex, isNull);
+    expect(game.matchHistory, isEmpty);
+    expect(game.rejoiningHistory, isEmpty);
+    expect(game.players.every((player) => player.isParticipating), isTrue);
+  });
+
+  test('current persistence preserves match metadata and score history', () async {
+    SharedPreferences.setMockInitialValues({});
+    final game = Game(
+      deck: Deck(),
+      players: [Player('You'), Player('Evaristo')],
+    )
+      ..matchNumber = 3
+      ..dealerIndex = 1
+      ..startingPlayerIndex = 0
+      ..phase = GamePhase.matchFinished
+      ..winnerIndex = 0;
+    game.players[0]
+      ..accumulatedPoints = 42
+      ..rejoiningCount = 1
+      ..isParticipating = true;
+    game.players[1]
+      ..accumulatedPoints = 63
+      ..isParticipating = false;
+    game.matchHistory.add(MatchResult(
+      matchNumber: 2,
+      dealerIndex: 0,
+      startingPlayerIndex: 1,
+      closingPlayerIndex: 1,
+      penaltyPoints: {0: 42, 1: 21},
+      accumulatedPoints: {0: 42, 1: 63},
+    ));
+    game.rejoiningHistory.add(const RejoiningEvent(
+      eventId: 1,
+      playerIndex: 0,
+      matchNumber: 2,
+      closingPlayerIndex: 1,
+      adjustedScore: 42,
+    ));
+
+    final persistence = const SharedPreferencesGamePersistence();
+    await persistence.saveGame(game);
+    final restored = await persistence.loadGame();
+
+    expect(restored, isNotNull);
+    expect(restored!.matchNumber, 3);
+    expect(restored.dealerIndex, 1);
+    expect(restored.startingPlayerIndex, 0);
+    expect(restored.phase, GamePhase.matchFinished);
+    expect(restored.winnerIndex, 0);
+    expect(restored.players[0].accumulatedPoints, 42);
+    expect(restored.players[0].rejoiningCount, 1);
+    expect(restored.players[1].isParticipating, isFalse);
+    expect(restored.matchHistory.single.penaltyPoints[0], 42);
+    expect(restored.rejoiningHistory.single.adjustedScore, 42);
   });
 
   test('current persistence preserves explicit red and blue deck identity', () async {
@@ -142,6 +200,10 @@ void main() {
     expect(restored, isNotNull);
     expect(restored!.openingAttemptSnapshot!.drawSource.name, 'discard');
     expect(restored.openingAttemptSnapshot!.pickedUpDiscardCard!.id, 710);
+    expect(restored.currentPlayer.openingState, OpeningState.inProgress);
+    expect(restored.currentPlayer.hasOpened, isFalse);
+    expect(restored.canDiscard(), isFalse);
+    expect(restored.endTurn(), isFalse);
     final restoredService = GameService(game: restored);
     expect(restoredService.canCancelOpening(), isTrue);
     expect(restoredService.cancelOpening(), isTrue);

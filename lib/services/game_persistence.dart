@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/card.dart';
 import '../models/deck.dart';
 import '../models/game.dart';
+import '../models/game_state.dart';
 import '../models/meld.dart';
 import '../models/opening_attempt_snapshot.dart';
 import '../models/player.dart';
@@ -73,6 +74,14 @@ Map<String, dynamic> _encodeGame(Game game) => {
       'discardPile': game.discardPile.map(_encodeCard).toList(),
       'currentPlayerIndex': game.currentPlayerIndex,
       'turnId': game.turnId,
+      'matchNumber': game.matchNumber,
+      'dealerIndex': game.dealerIndex,
+      'startingPlayerIndex': game.startingPlayerIndex,
+      'phase': game.phase.name,
+      'matchHistory': game.matchHistory.map(_encodeMatchResult).toList(),
+      'rejoiningHistory':
+          game.rejoiningHistory.map(_encodeRejoiningEvent).toList(),
+      'winnerIndex': game.winnerIndex,
       'firstTurnOfRound': game.firstTurnOfRound,
       'hasDrawnThisTurn': game.hasDrawnThisTurn,
       if (game.openingAttemptSnapshot != null)
@@ -84,6 +93,9 @@ Map<String, dynamic> _encodeGame(Game game) => {
 Map<String, dynamic> _encodePlayer(Player player) => {
       'name': player.name,
       'hasOpened': player.hasOpened,
+      'accumulatedPoints': player.accumulatedPoints,
+      'rejoiningCount': player.rejoiningCount,
+      'isParticipating': player.isParticipating,
       'openingState': player.openingState.name,
       'openingPoints': player.openingPoints,
       'openingMeldCardIds': player.openingMeldCardIds,
@@ -111,6 +123,27 @@ Map<String, dynamic> _encodeCard(CardModel card) => {
       'deck': card.deck.name,
     };
 
+Map<String, dynamic> _encodeMatchResult(MatchResult result) => {
+      'matchNumber': result.matchNumber,
+      'dealerIndex': result.dealerIndex,
+      'startingPlayerIndex': result.startingPlayerIndex,
+      'closingPlayerIndex': result.closingPlayerIndex,
+      'penaltyPoints': _encodeIntMap(result.penaltyPoints),
+      'accumulatedPoints': _encodeIntMap(result.accumulatedPoints),
+    };
+
+Map<String, dynamic> _encodeRejoiningEvent(RejoiningEvent event) => {
+      'eventId': event.eventId,
+      'playerIndex': event.playerIndex,
+      'matchNumber': event.matchNumber,
+      'closingPlayerIndex': event.closingPlayerIndex,
+      'adjustedScore': event.adjustedScore,
+    };
+
+Map<String, dynamic> _encodeIntMap(Map<int, int> values) => {
+      for (final entry in values.entries) '${entry.key}': entry.value,
+    };
+
 Game _decodeGame(dynamic value) {
   final map = _map(value);
   if (map['version'] != 1) throw const FormatException('Unsupported save version');
@@ -127,6 +160,20 @@ Game _decodeGame(dynamic value) {
   game.discardPile.addAll((_list(map['discardPile'])).map(_decodeCard));
   game.currentPlayerIndex = _int(map['currentPlayerIndex']);
   game.turnId = map['turnId'] is int ? map['turnId'] as int : 0;
+  game.matchNumber = map['matchNumber'] is int ? map['matchNumber'] as int : 1;
+  game.dealerIndex = map['dealerIndex'] is int ? map['dealerIndex'] as int : null;
+  game.startingPlayerIndex =
+      map['startingPlayerIndex'] is int ? map['startingPlayerIndex'] as int : null;
+  game.phase = _gamePhase(map['phase']);
+  final rawHistory = map['matchHistory'];
+  if (rawHistory is List) {
+    game.matchHistory.addAll(rawHistory.map(_decodeMatchResult));
+  }
+  final rawRejoining = map['rejoiningHistory'];
+  if (rawRejoining is List) {
+    game.rejoiningHistory.addAll(rawRejoining.map(_decodeRejoiningEvent));
+  }
+  game.winnerIndex = map['winnerIndex'] is int ? map['winnerIndex'] as int : null;
   game.firstTurnOfRound = _bool(map['firstTurnOfRound']);
   game.hasDrawnThisTurn = _bool(map['hasDrawnThisTurn']);
   if (game.currentPlayerIndex < 0 || game.currentPlayerIndex >= players.length) {
@@ -155,6 +202,15 @@ Player _decodePlayer(dynamic value) {
   final map = _map(value);
   final player = Player(map['name'] as String)
     ..hasOpened = _bool(map['hasOpened'])
+    ..accumulatedPoints = map['accumulatedPoints'] is int
+        ? map['accumulatedPoints'] as int
+        : 0
+    ..rejoiningCount = map['rejoiningCount'] is int
+        ? map['rejoiningCount'] as int
+        : 0
+    ..isParticipating = map['isParticipating'] is bool
+        ? map['isParticipating'] as bool
+        : true
     ..openingState = _openingState(map['openingState'])
     ..openingPoints = map['openingPoints'] is int
         ? map['openingPoints'] as int
@@ -265,12 +321,53 @@ bool _isUsableOpeningSnapshot(
   return true;
 }
 
+MatchResult _decodeMatchResult(dynamic value) {
+  final map = _map(value);
+  return MatchResult(
+    matchNumber: _int(map['matchNumber']),
+    dealerIndex: map['dealerIndex'] is int ? map['dealerIndex'] as int : null,
+    startingPlayerIndex: map['startingPlayerIndex'] is int
+        ? map['startingPlayerIndex'] as int
+        : null,
+    closingPlayerIndex: _int(map['closingPlayerIndex']),
+    penaltyPoints: _decodeIntMap(map['penaltyPoints']),
+    accumulatedPoints: _decodeIntMap(map['accumulatedPoints']),
+  );
+}
+
+RejoiningEvent _decodeRejoiningEvent(dynamic value) {
+  final map = _map(value);
+  return RejoiningEvent(
+    eventId: _int(map['eventId']),
+    playerIndex: _int(map['playerIndex']),
+    matchNumber: _int(map['matchNumber']),
+    closingPlayerIndex: _int(map['closingPlayerIndex']),
+    adjustedScore: _int(map['adjustedScore']),
+  );
+}
+
+Map<int, int> _decodeIntMap(dynamic value) {
+  final map = _map(value);
+  return {
+    for (final entry in map.entries) int.parse(entry.key): _int(entry.value),
+  };
+}
+
 OpeningState _openingState(dynamic value) {
   if (value is! String) return OpeningState.notStarted;
   try {
     return OpeningState.values.byName(value);
   } on ArgumentError {
     return OpeningState.notStarted;
+  }
+}
+
+GamePhase _gamePhase(dynamic value) {
+  if (value is! String) return GamePhase.playing;
+  try {
+    return GamePhase.values.byName(value);
+  } on ArgumentError {
+    return GamePhase.playing;
   }
 }
 

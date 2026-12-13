@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rabino_frances/services/game_factory.dart';
+import 'package:rabino_frances/models/game_state.dart';
 
 void main() {
   for (final playerCount in [2, 3, 4]) {
@@ -23,6 +24,24 @@ void main() {
   test('rejects unsupported player counts', () {
     expect(() => GameFactory.createNewGame(playerCount: 1), throwsArgumentError);
     expect(() => GameFactory.createNewGame(playerCount: 5), throwsArgumentError);
+  });
+
+  test('new games have playable match metadata defaults', () {
+    final game = GameFactory.createNewGame(playerCount: 3);
+
+    expect(game.matchNumber, 1);
+    expect(game.phase, GamePhase.playing);
+    expect(game.dealerIndex, isNull);
+    expect(game.startingPlayerIndex, isNull);
+    expect(game.matchHistory, isEmpty);
+    expect(game.rejoiningHistory, isEmpty);
+    expect(game.winnerIndex, isNull);
+    expect(game.players.map((player) => player.accumulatedPoints), [0, 0, 0]);
+    expect(game.players.map((player) => player.rejoiningCount), [0, 0, 0]);
+    expect(
+      game.players.every((player) => player.isParticipating),
+      isTrue,
+    );
   });
 
   for (final playerCount in [2, 3, 4]) {

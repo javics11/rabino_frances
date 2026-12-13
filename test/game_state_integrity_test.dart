@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rabino_frances/models/card.dart';
 import 'package:rabino_frances/models/deck.dart';
 import 'package:rabino_frances/models/game.dart';
+import 'package:rabino_frances/models/game_state.dart';
 import 'package:rabino_frances/models/meld.dart';
 import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
@@ -66,5 +67,45 @@ void main() {
     expect(game.hasDrawnThisTurn, isTrue);
     expect(game.players[2].melds.single.jokerAssignments[201]!.rank, 6);
     expect(game.discardPile.single.id, 300);
+  });
+
+  test('deepCopy keeps score and history metadata independent', () {
+    final original = _multiplayerGame()
+      ..matchNumber = 2
+      ..dealerIndex = 1
+      ..startingPlayerIndex = 2
+      ..phase = GamePhase.readyForNextMatch;
+    original.players[0].accumulatedPoints = 25;
+    original.matchHistory.add(MatchResult(
+      matchNumber: 1,
+      dealerIndex: null,
+      startingPlayerIndex: 0,
+      closingPlayerIndex: 2,
+      penaltyPoints: {0: 25},
+      accumulatedPoints: {0: 25},
+    ));
+    original.rejoiningHistory.add(const RejoiningEvent(
+      eventId: 4,
+      playerIndex: 1,
+      matchNumber: 1,
+      closingPlayerIndex: 2,
+      adjustedScore: 25,
+    ));
+
+    final copy = original.deepCopy();
+    copy.players[0].accumulatedPoints = 99;
+    copy.matchHistory.add(MatchResult(
+      matchNumber: 2,
+      dealerIndex: 1,
+      startingPlayerIndex: 3,
+      closingPlayerIndex: 0,
+      penaltyPoints: {},
+      accumulatedPoints: {},
+    ));
+    copy.rejoiningHistory.clear();
+
+    expect(original.players[0].accumulatedPoints, 25);
+    expect(original.matchHistory, hasLength(1));
+    expect(original.rejoiningHistory, hasLength(1));
   });
 }

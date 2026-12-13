@@ -10,6 +10,10 @@ class Player {
 
   bool hasOpened = false;
 
+  int accumulatedPoints = 0;
+  int rejoiningCount = 0;
+  bool isParticipating = true;
+
   OpeningState openingState = OpeningState.notStarted;
   int openingPoints = 0;
   final List<List<int>> openingMeldCardIds = [];

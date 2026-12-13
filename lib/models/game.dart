@@ -3,6 +3,7 @@ import 'deck.dart';
 import 'player.dart';
 import 'meld.dart';
 import 'opening_attempt_snapshot.dart';
+import 'game_state.dart';
 import '../rules/rabino_rules.dart';
 
 class MeldCreationResult {
@@ -20,6 +21,14 @@ class Game {
 
   int currentPlayerIndex = 0;
   int turnId = 0;
+
+  int matchNumber = 1;
+  int? dealerIndex;
+  int? startingPlayerIndex;
+  GamePhase phase = GamePhase.playing;
+  final List<MatchResult> matchHistory = [];
+  final List<RejoiningEvent> rejoiningHistory = [];
+  int? winnerIndex;
 
   bool firstTurnOfRound = true;
 
@@ -39,6 +48,13 @@ class Game {
       ..discardPile.addAll(discardPile)
       ..currentPlayerIndex = currentPlayerIndex
       ..turnId = turnId
+      ..matchNumber = matchNumber
+      ..dealerIndex = dealerIndex
+      ..startingPlayerIndex = startingPlayerIndex
+      ..phase = phase
+      ..matchHistory.addAll(matchHistory.map(_copyMatchResult))
+      ..rejoiningHistory.addAll(rejoiningHistory)
+      ..winnerIndex = winnerIndex
       ..firstTurnOfRound = firstTurnOfRound
       ..hasDrawnThisTurn = hasDrawnThisTurn
       ..openingAttemptSnapshot = openingAttemptSnapshot?.copy();
@@ -56,6 +72,17 @@ class Game {
       ..addAll(snapshot.discardPile);
     currentPlayerIndex = snapshot.currentPlayerIndex;
     turnId = snapshot.turnId;
+    matchNumber = snapshot.matchNumber;
+    dealerIndex = snapshot.dealerIndex;
+    startingPlayerIndex = snapshot.startingPlayerIndex;
+    phase = snapshot.phase;
+    matchHistory
+      ..clear()
+      ..addAll(snapshot.matchHistory.map(_copyMatchResult));
+    rejoiningHistory
+      ..clear()
+      ..addAll(snapshot.rejoiningHistory);
+    winnerIndex = snapshot.winnerIndex;
     firstTurnOfRound = snapshot.firstTurnOfRound;
     hasDrawnThisTurn = snapshot.hasDrawnThisTurn;
     openingAttemptSnapshot = snapshot.openingAttemptSnapshot?.copy();
@@ -64,6 +91,9 @@ class Game {
   static Player _copyPlayer(Player source) {
     final copy = Player(source.name)
       ..hasOpened = source.hasOpened
+      ..accumulatedPoints = source.accumulatedPoints
+      ..rejoiningCount = source.rejoiningCount
+      ..isParticipating = source.isParticipating
       ..openingState = source.openingState
       ..openingPoints = source.openingPoints
       ..openingMeldCardIds.addAll(
@@ -123,6 +153,9 @@ class Game {
       OpeningDrawSource.discard,
       pickedUpDiscardCard: pickedUp,
     );
+    if (!currentPlayer.hasOpened) {
+      currentPlayer.openingState = OpeningState.inProgress;
+    }
     currentPlayer.hand.add(discardPile.removeLast());
 
     hasDrawnThisTurn = true;
@@ -572,5 +605,14 @@ class Game {
   static Meld _copyMeld(Meld meld) => Meld(
         cards: List<CardModel>.of(meld.cards),
         jokerAssignments: meld.jokerAssignments,
+      );
+
+  static MatchResult _copyMatchResult(MatchResult result) => MatchResult(
+        matchNumber: result.matchNumber,
+        dealerIndex: result.dealerIndex,
+        startingPlayerIndex: result.startingPlayerIndex,
+        closingPlayerIndex: result.closingPlayerIndex,
+        penaltyPoints: result.penaltyPoints,
+        accumulatedPoints: result.accumulatedPoints,
       );
 }
