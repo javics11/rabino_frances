@@ -4,6 +4,7 @@ import 'player.dart';
 import 'meld.dart';
 import 'opening_attempt_snapshot.dart';
 import 'game_state.dart';
+import 'dealer_selection.dart';
 import '../rules/rabino_rules.dart';
 
 class MeldCreationResult {
@@ -29,6 +30,7 @@ class Game {
   final List<MatchResult> matchHistory = [];
   final List<RejoiningEvent> rejoiningHistory = [];
   int? winnerIndex;
+  DealerSelectionState? dealerSelection;
 
   bool firstTurnOfRound = true;
 
@@ -55,6 +57,7 @@ class Game {
       ..matchHistory.addAll(matchHistory.map(_copyMatchResult))
       ..rejoiningHistory.addAll(rejoiningHistory)
       ..winnerIndex = winnerIndex
+      ..dealerSelection = dealerSelection?.copy()
       ..firstTurnOfRound = firstTurnOfRound
       ..hasDrawnThisTurn = hasDrawnThisTurn
       ..openingAttemptSnapshot = openingAttemptSnapshot?.copy();
@@ -83,6 +86,7 @@ class Game {
       ..clear()
       ..addAll(snapshot.rejoiningHistory);
     winnerIndex = snapshot.winnerIndex;
+    dealerSelection = snapshot.dealerSelection?.copy();
     firstTurnOfRound = snapshot.firstTurnOfRound;
     hasDrawnThisTurn = snapshot.hasDrawnThisTurn;
     openingAttemptSnapshot = snapshot.openingAttemptSnapshot?.copy();
@@ -115,6 +119,96 @@ class Game {
     }
 
     players.first.hand.add(deck.cards.removeLast());
+    hasDrawnThisTurn = true;
+  }
+
+  bool drawDealerSelectionCard(int playerIndex, {int? cardIndex}) {
+    final selection = dealerSelection;
+    if (phase != GamePhase.dealerSelection ||
+        selection == null ||
+        selection.completed ||
+        !selection.eligiblePlayerIndices.contains(playerIndex) ||
+        selection.currentRoundDraws.containsKey(playerIndex) ||
+        selection.remainingCards.isEmpty) {
+      return false;
+    }
+    final index = cardIndex ?? selection.remainingCards.length - 1;
+    if (index < 0 || index >= selection.remainingCards.length) return false;
+
+    final card = selection.remainingCards.removeAt(index);
+    selection.currentRoundDraws[playerIndex] = card;
+    selection.draws.add(DealerSelectionDraw(
+      playerIndex: playerIndex,
+      roundNumber: selection.roundNumber,
+      card: card,
+    ));
+    if (!selection.currentRoundComplete) return true;
+
+    final highest = selection.currentRoundDraws.values
+        .map(dealerSelectionValue)
+        .reduce((a, b) => a > b ? a : b);
+    final tied = selection.currentRoundDraws.entries
+        .where((entry) => dealerSelectionValue(entry.value) == highest)
+        .map((entry) => entry.key)
+        .toList();
+    if (tied.length == 1) {
+      dealerIndex = tied.single;
+      startingPlayerIndex = (dealerIndex! + 1) % players.length;
+      selection.completed = true;
+      phase = GamePhase.readyForNextMatch;
+    } else if (selection.remainingCards.length < tied.length) {
+      _restartDealerSelection(selection);
+    } else {
+      selection.eligiblePlayerIndices = tied;
+      selection.currentRoundDraws.clear();
+      selection.roundNumber++;
+    }
+    return true;
+  }
+
+  void startFirstMatch() {
+    if (phase != GamePhase.readyForNextMatch || dealerIndex == null) return;
+    startingPlayerIndex ??= (dealerIndex! + 1) % players.length;
+    deck.shuffle();
+    for (final player in players) {
+      player.hand.clear();
+      player.melds.clear();
+      player.hasOpened = false;
+      player.openingState = OpeningState.notStarted;
+      player.openingPoints = 0;
+      player.openingMeldCardIds.clear();
+    }
+    discardPile.clear();
+    for (int card = 0; card < 14; card++) {
+      for (final player in players) {
+        player.hand.add(deck.cards.removeLast());
+      }
+    }
+    players[startingPlayerIndex!].hand.add(deck.cards.removeLast());
+    currentPlayerIndex = startingPlayerIndex!;
+    firstTurnOfRound = true;
+    hasDrawnThisTurn = true;
+    turnId = 0;
+    openingAttemptSnapshot = null;
+    phase = GamePhase.playing;
+  }
+
+  void _restartDealerSelection(DealerSelectionState selection) {
+    final freshDeck = Deck()..shuffle();
+    selection.remainingCards
+      ..clear()
+      ..addAll(freshDeck.cards);
+    selection.eligiblePlayerIndices = [
+      for (int index = 0; index < players.length; index++)
+        if (players[index].isParticipating) index,
+    ];
+    selection.currentRoundDraws.clear();
+    selection.draws.clear();
+    selection.roundNumber = 1;
+    selection.completed = false;
+    dealerIndex = null;
+    startingPlayerIndex = null;
+    phase = GamePhase.dealerSelection;
   }
 
   Player get currentPlayer {
@@ -122,13 +216,12 @@ class Game {
   }
 
   bool canDraw() {
-    return !firstTurnOfRound &&
-        !hasDrawnThisTurn &&
+    return !hasDrawnThisTurn &&
         currentPlayer.openingState != OpeningState.inProgress;
   }
 
   bool canDiscard() {
-    return (firstTurnOfRound || hasDrawnThisTurn) &&
+    return hasDrawnThisTurn &&
         currentPlayer.openingState != OpeningState.inProgress;
   }
 
@@ -184,7 +277,7 @@ class Game {
     List<int> handIndexes, {
     int? insertionIndex,
   }) {
-    if (handIndexes.isEmpty) {
+    if (!hasDrawnThisTurn || handIndexes.isEmpty) {
       return const MeldCreationResult(MeldArrangementStatus.invalid);
     }
 
@@ -244,7 +337,7 @@ class Game {
     List<int> handIndexes, {
     int? insertionIndex,
   }) {
-    if (handIndexes.isEmpty) {
+    if (!hasDrawnThisTurn || handIndexes.isEmpty) {
       return false;
     }
 
@@ -398,6 +491,7 @@ class Game {
     List<int> handIndexes,
     MeldAdditionAlternative alternative,
   ) {
+    if (!hasDrawnThisTurn) return false;
     if (!currentPlayer.hasOpened &&
         (currentPlayer.openingState != OpeningState.inProgress ||
             meldIndex < 0 ||
@@ -501,8 +595,9 @@ class Game {
   }
 
   bool endTurn() {
-    if (currentPlayer.openingState == OpeningState.inProgress &&
-        !currentPlayer.hasOpened) {
+    if (!hasDrawnThisTurn ||
+        (currentPlayer.openingState == OpeningState.inProgress &&
+        !currentPlayer.hasOpened)) {
       return false;
     }
     hasDrawnThisTurn = false;

@@ -6,6 +6,7 @@ import '../models/card.dart';
 import '../models/deck.dart';
 import '../models/game.dart';
 import '../models/game_state.dart';
+import '../models/dealer_selection.dart';
 import '../models/meld.dart';
 import '../models/opening_attempt_snapshot.dart';
 import '../models/player.dart';
@@ -82,6 +83,8 @@ Map<String, dynamic> _encodeGame(Game game) => {
       'rejoiningHistory':
           game.rejoiningHistory.map(_encodeRejoiningEvent).toList(),
       'winnerIndex': game.winnerIndex,
+      if (game.dealerSelection != null)
+        'dealerSelection': _encodeDealerSelection(game.dealerSelection!),
       'firstTurnOfRound': game.firstTurnOfRound,
       'hasDrawnThisTurn': game.hasDrawnThisTurn,
       if (game.openingAttemptSnapshot != null)
@@ -144,6 +147,27 @@ Map<String, dynamic> _encodeIntMap(Map<int, int> values) => {
       for (final entry in values.entries) '${entry.key}': entry.value,
     };
 
+Map<String, dynamic> _encodeDealerSelection(DealerSelectionState selection) => {
+      'remainingCards': selection.remainingCards.map(_encodeCard).toList(),
+      'eligiblePlayerIndices': selection.eligiblePlayerIndices,
+      'currentRoundDraws': [
+        for (final entry in selection.currentRoundDraws.entries)
+          {
+            'playerIndex': entry.key,
+            'card': _encodeCard(entry.value),
+          },
+      ],
+      'draws': selection.draws
+          .map((draw) => {
+                'playerIndex': draw.playerIndex,
+                'roundNumber': draw.roundNumber,
+                'card': _encodeCard(draw.card),
+              })
+          .toList(),
+      'roundNumber': selection.roundNumber,
+      'completed': selection.completed,
+    };
+
 Game _decodeGame(dynamic value) {
   final map = _map(value);
   if (map['version'] != 1) throw const FormatException('Unsupported save version');
@@ -174,6 +198,10 @@ Game _decodeGame(dynamic value) {
     game.rejoiningHistory.addAll(rawRejoining.map(_decodeRejoiningEvent));
   }
   game.winnerIndex = map['winnerIndex'] is int ? map['winnerIndex'] as int : null;
+  final rawSelection = map['dealerSelection'];
+  if (rawSelection != null) {
+    game.dealerSelection = _decodeDealerSelection(rawSelection);
+  }
   game.firstTurnOfRound = _bool(map['firstTurnOfRound']);
   game.hasDrawnThisTurn = _bool(map['hasDrawnThisTurn']);
   if (game.currentPlayerIndex < 0 || game.currentPlayerIndex >= players.length) {
@@ -351,6 +379,32 @@ Map<int, int> _decodeIntMap(dynamic value) {
   return {
     for (final entry in map.entries) int.parse(entry.key): _int(entry.value),
   };
+}
+
+DealerSelectionState _decodeDealerSelection(dynamic value) {
+  final map = _map(value);
+  final currentRoundDraws = <int, CardModel>{};
+  for (final item in _list(map['currentRoundDraws'])) {
+    final draw = _map(item);
+    currentRoundDraws[_int(draw['playerIndex'])] = _decodeCard(draw['card']);
+  }
+  final draws = <DealerSelectionDraw>[];
+  for (final item in _list(map['draws'])) {
+    final draw = _map(item);
+    draws.add(DealerSelectionDraw(
+      playerIndex: _int(draw['playerIndex']),
+      roundNumber: _int(draw['roundNumber']),
+      card: _decodeCard(draw['card']),
+    ));
+  }
+  return DealerSelectionState(
+    remainingCards: (_list(map['remainingCards'])).map(_decodeCard).toList(),
+    eligiblePlayerIndices: (_list(map['eligiblePlayerIndices'])).map(_int).toList(),
+    currentRoundDraws: currentRoundDraws,
+    draws: draws,
+    roundNumber: _int(map['roundNumber']),
+    completed: _bool(map['completed']),
+  );
 }
 
 OpeningState _openingState(dynamic value) {

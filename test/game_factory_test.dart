@@ -50,6 +50,7 @@ void main() {
       final order = <int>[];
       for (int index = 0; index < playerCount; index++) {
         order.add(game.currentPlayerIndex);
+        game.drawCard();
         game.endTurn();
       }
       expect(order, List<int>.generate(playerCount, (index) => index));

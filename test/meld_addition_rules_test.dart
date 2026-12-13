@@ -356,6 +356,7 @@ void main() {
 
   test('Game applies a unique natural extension atomically', () {
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = true;
     final existing = [c(401, 6), c(402, 5), c(403, 4)];
     final addition = c(404, 7);
@@ -368,8 +369,28 @@ void main() {
     expect(game.currentPlayer.hand.map((card) => card.id), [405]);
   });
 
+  test('Game rejects meld addition before drawing without mutation', () {
+    final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.currentPlayer.hasOpened = true;
+    game.currentPlayer.melds.add(
+      Meld(cards: [c(460, 6), c(461, 5), c(462, 4)]),
+    );
+    final addition = c(463, 7);
+    game.currentPlayer.hand.add(addition);
+    game.hasDrawnThisTurn = true;
+    final result = game.resolveAddCardsToMeld(0, [0])!;
+    game.hasDrawnThisTurn = false;
+    final handBefore = List.of(game.currentPlayer.hand);
+    final meldBefore = List.of(game.currentPlayer.melds.single.cards);
+
+    expect(game.applyMeldAddition(0, [0], result.alternatives.single), isFalse);
+    expect(game.currentPlayer.hand, handBefore);
+    expect(game.currentPlayer.melds.single.cards, meldBefore);
+  });
+
   test('Game applies multiple natural additions in intended order', () {
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = true;
     game.currentPlayer.melds.add(Meld(cards: [c(410, 7), c(411, 6), c(412, 5), c(413, 4)]));
     game.currentPlayer.hand.addAll([c(414, 3), c(415, 2)]);
@@ -383,6 +404,7 @@ void main() {
   test('Game selects and applies a unique left or right Joker alternative', () {
     for (final before in [true, false]) {
       final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+      game.hasDrawnThisTurn = true;
       game.currentPlayer.hasOpened = true;
       game.currentPlayer.melds.add(Meld(cards: [c(420, 6), c(421, 5), c(422, 4)]));
       final joker = j(before ? 423 : 424);
@@ -399,6 +421,7 @@ void main() {
 
   test('Game applies a unique natural plus Joker extension', () {
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = true;
     game.currentPlayer.melds.add(Meld(cards: [c(430, 6), c(431, 5), c(432, 4)]));
     game.currentPlayer.hand.addAll([c(433, 7), j(434)]);
@@ -417,6 +440,7 @@ void main() {
       440: const JokerAssignment(jokerId: 440, rank: 6, suit: SpanishSuit.bastos),
     });
     final game = Game(deck: Deck(), players: [Player('P'), Player('A')]);
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = true;
     game.currentPlayer.melds.add(meld);
     game.currentPlayer.hand.add(c(443, 6));

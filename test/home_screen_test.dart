@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:rabino_frances/screens/game_screen.dart';
+import 'package:rabino_frances/screens/dealer_selection_screen.dart';
 import 'package:rabino_frances/screens/home_screen.dart';
 import 'package:rabino_frances/services/game_persistence.dart';
 import 'package:rabino_frances/services/game_factory.dart';
 import 'package:rabino_frances/services/player_name_settings.dart';
 import 'package:rabino_frances/services/game_service.dart';
 import 'package:rabino_frances/models/card.dart';
+import 'package:rabino_frances/models/game_state.dart';
 import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/widgets/meld_orientation.dart';
@@ -88,9 +90,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('new-game-button')));
     await tester.pumpAndSettle();
 
-    final gameScreen = tester.widget<GameScreen>(find.byType(GameScreen));
-    expect(gameScreen.game.players, hasLength(4));
-    expect(gameScreen.game.players.map((player) => player.name), [
+    final selectionScreen =
+        tester.widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen));
+    expect(selectionScreen.game.players, hasLength(4));
+    expect(selectionScreen.game.players.map((player) => player.name), [
       'You', 'Esperanza', 'Evaristo', 'Carmen',
     ]);
     expect(await persistence.hasSavedGame(), isTrue);
@@ -107,11 +110,11 @@ void main() {
     expect(find.byType(HomeScreen), findsOneWidget);
   });
 
-  testWidgets('two-player new game opens the existing GameScreen', (tester) async {
+  testWidgets('two-player new game opens dealer selection', (tester) async {
     await pumpHome(tester);
     await tester.tap(find.byKey(const ValueKey('new-game-button')));
     await tester.pumpAndSettle();
-    expect(find.byType(GameScreen), findsOneWidget);
+    expect(find.byType(DealerSelectionScreen), findsOneWidget);
   });
 
   testWidgets('Continue restores an incomplete opening and Cancel Opening', (
@@ -119,21 +122,11 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
     const persistence = SharedPreferencesGamePersistence();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: HomeScreen(
-          persistence: persistence,
-          playerNameSettings: InMemoryPlayerNameSettings(),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('new-game-button')));
-    await tester.pumpAndSettle();
-
-    final liveScreen = tester.widget<GameScreen>(find.byType(GameScreen));
-    final game = liveScreen.game;
+    final game = GameFactory.createNewGame(playerCount: 2);
     game.firstTurnOfRound = false;
+    // The initial 15-card deal counts as the starting player's first draw.
+    // This fixture models a later turn that begins with a real stock draw.
+    game.hasDrawnThisTurn = false;
     game.currentPlayer.hand
       ..clear()
       ..add(const CardModel(id: 800, rank: 1, suit: SpanishSuit.bastos));
@@ -149,10 +142,21 @@ void main() {
     expect(game.currentPlayer.openingState, OpeningState.inProgress);
     expect(game.openingAttemptSnapshot, isNotNull);
     expect(service.canCancelOpening(), isTrue);
-    Navigator.of(tester.element(find.byType(GameScreen))).pop();
+    await persistence.saveGame(game);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          persistence: persistence,
+          playerNameSettings: InMemoryPlayerNameSettings(),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
-    expect(find.byType(HomeScreen), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('continue-game-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(DealerSelectionScreen), findsNothing);
+    expect(find.byType(GameScreen), findsOneWidget);
     await tester.pumpAndSettle();
 
     final restoredScreen = tester.widget<GameScreen>(find.byType(GameScreen));
@@ -191,9 +195,10 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('new-game-button')));
     await tester.pumpAndSettle();
 
-    final gameScreen = tester.widget<GameScreen>(find.byType(GameScreen));
-    expect(gameScreen.game.players, hasLength(3));
-    expect(gameScreen.game.players.map((player) => player.name), [
+    final selectionScreen =
+        tester.widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen));
+    expect(selectionScreen.game.players, hasLength(3));
+    expect(selectionScreen.game.players.map((player) => player.name), [
       'You', 'Esperanza', 'Evaristo',
     ]);
     expect(await persistence.hasSavedGame(), isTrue);
@@ -225,7 +230,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      tester.widget<GameScreen>(find.byType(GameScreen)).game.players.map(
+      tester.widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen))
+          .game.players.map(
             (player) => player.name,
           ),
       ['Javier', 'Esperanza', 'Evaristo', 'Carmen'],
@@ -267,14 +273,14 @@ void main() {
       'Javier', 'Esperanza', 'Evaristo',
     ]);
 
-    final newScreen = tester.widget<GameScreen>(find.byType(GameScreen));
+    final newScreen =
+        tester.widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen));
     expect(newScreen.game.players, hasLength(3));
     expect(newScreen.game.players.map((player) => player.name), [
       'Javier', 'Esperanza', 'Evaristo',
     ]);
     expect(identical(newScreen.game, oldGame), isFalse);
     expect(newScreen.initialMeldOrientation, MeldOrientation.horizontal);
-    expect(identical(newScreen.playerNameSettings, names), isTrue);
   });
 
   testWidgets('New Game cannot be overwritten by the outgoing route save', (
@@ -294,37 +300,103 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('new-game-button')));
     await tester.pumpAndSettle();
 
-    final gameA = tester.widget<GameScreen>(find.byType(GameScreen)).game;
-    gameA.currentPlayer.hand.clear();
+    final gameA =
+        tester.widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen))
+            .game;
+    gameA.dealerSelection!.currentRoundDraws.clear();
     await persistence.saveGame(gameA);
 
-    await tester.tap(find.byKey(const ValueKey('options-menu')));
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('dealer-selection-home-button')),
+    );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Nueva partida'));
+    await tester.tap(find.byKey(const ValueKey('dealer-selection-home-button')));
     await tester.pumpAndSettle();
 
-    final gameB = tester.widget<GameScreen>(find.byType(GameScreen)).game;
+    await tester.tap(find.byKey(const ValueKey('new-game-button')));
+    await tester.pumpAndSettle();
+    final gameB =
+        tester.widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen))
+            .game;
     expect(identical(gameB, gameA), isFalse);
-    final gameBHandIds = gameB.currentPlayer.hand.map((card) => card.id).toList();
+    final gameBPhase = gameB.phase;
+    final gameBSelectionIds =
+        gameB.dealerSelection!.remainingCards.map((card) => card.id).toList();
     final gameBDeckIds = gameB.deck.cards.map((card) => card.id).toList();
     final gameBDiscardIds = gameB.discardPile.map((card) => card.id).toList();
     final gameBPlayerNames = gameB.players.map((player) => player.name).toList();
     final gameBCurrentPlayerIndex = gameB.currentPlayerIndex;
     final gameBFirstTurnOfRound = gameB.firstTurnOfRound;
     final gameBHasDrawnThisTurn = gameB.hasDrawnThisTurn;
-
-    Navigator.of(tester.element(find.byType(GameScreen))).pop();
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('dealer-selection-home-button')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('dealer-selection-home-button')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('continue-game-button')));
     await tester.pumpAndSettle();
 
-    final restored = tester.widget<GameScreen>(find.byType(GameScreen)).game;
-    expect(restored.currentPlayer.hand.map((card) => card.id), gameBHandIds);
+    final restored =
+        tester.widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen))
+            .game;
+    expect(restored.phase, gameBPhase);
+    expect(restored.dealerSelection!.remainingCards.map((card) => card.id),
+        gameBSelectionIds);
     expect(restored.deck.cards.map((card) => card.id), gameBDeckIds);
     expect(restored.discardPile.map((card) => card.id), gameBDiscardIds);
     expect(restored.players.map((player) => player.name), gameBPlayerNames);
     expect(restored.currentPlayerIndex, gameBCurrentPlayerIndex);
     expect(restored.firstTurnOfRound, gameBFirstTurnOfRound);
     expect(restored.hasDrawnThisTurn, gameBHasDrawnThisTurn);
+  });
+
+  testWidgets('Continue resumes completed dealer selection safely', (tester) async {
+    final persistence = InMemoryGamePersistence();
+    final game = GameFactory.createDealerSelectionGame(playerCount: 2)
+      ..dealerIndex = 1
+      ..startingPlayerIndex = 0
+      ..phase = GamePhase.readyForNextMatch;
+    game.dealerSelection!.completed = true;
+    await persistence.saveGame(game);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          persistence: persistence,
+          playerNameSettings: InMemoryPlayerNameSettings(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('continue-game-button')));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(DealerSelectionScreen), findsOneWidget);
+    expect(find.byType(GameScreen), findsNothing);
+    final restoredSelection =
+        tester.widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen))
+            .game;
+    expect(
+      find.text(
+        '¡${restoredSelection.players[restoredSelection.dealerIndex!].name} '
+        'será el repartidor!',
+      ),
+      findsOneWidget,
+    );
+
+    await tester.pump(const Duration(milliseconds: 2999));
+    expect(find.byType(DealerSelectionScreen), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 2));
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    final restored = tester.widget<GameScreen>(find.byType(GameScreen)).game;
+    expect(find.byType(GameScreen), findsOneWidget);
+    expect(find.byType(DealerSelectionScreen), findsNothing);
+    expect(restored.phase, GamePhase.playing);
+    expect(restored.players[0].hand, hasLength(15));
+    expect(restored.players[1].hand, hasLength(14));
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/game.dart';
@@ -22,8 +24,9 @@ import '../presentation/multiplayer_board_geometry.dart';
 import '../presentation/player_seat.dart';
 import '../presentation/four_player_table_geometry.dart';
 import '../services/player_name_settings.dart';
+import 'dealer_selection_screen.dart';
 
-Color _tableSurfaceColor() => Colors.green.shade200;
+Color tableSurfaceColor() => Colors.green.shade200;
 
 double _humanControlReserve({
   required double boardWidth,
@@ -85,6 +88,14 @@ class _GameScreenState extends State<GameScreen> {
   List<int>? _activeDragHandIndexes;
   late MeldOrientation meldOrientation;
   int _aiGeneration = 0;
+  Timer? _aiTimer;
+
+  @override
+  void dispose() {
+    _aiGeneration++;
+    _aiTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -161,7 +172,7 @@ class _GameScreenState extends State<GameScreen> {
     try {
       await _pendingSave;
       final names = await widget.playerNameSettings.load();
-      final newGame = GameFactory.createNewGame(
+      final newGame = GameFactory.createDealerSelectionGame(
         playerCount: widget.game.players.length,
         names: names,
       );
@@ -174,11 +185,10 @@ class _GameScreenState extends State<GameScreen> {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-          builder: (_) => GameScreen(
+          builder: (_) => DealerSelectionScreen(
             game: newGame,
-            initialMeldOrientation: meldOrientation,
             persistence: widget.persistence,
-            playerNameSettings: widget.playerNameSettings,
+            initialMeldOrientation: meldOrientation,
           ),
         ),
       );
@@ -306,6 +316,10 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _showMeldRejection({MeldArrangementStatus? status}) {
+    if (!widget.game.hasDrawnThisTurn) {
+      _showDrawFirstWarning();
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -315,6 +329,12 @@ class _GameScreenState extends State<GameScreen> {
         ),
         duration: Duration(seconds: 2),
       ),
+    );
+  }
+
+  void _showDrawFirstWarning() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Primero debes robar una carta.')),
     );
   }
 
@@ -437,7 +457,7 @@ class _GameScreenState extends State<GameScreen> {
           Expanded(
             child: Container(
               key: const ValueKey('table-surface'),
-              color: _tableSurfaceColor(),
+              color: tableSurfaceColor(),
               child: Column(
                 children: [
                   LayoutBuilder(
@@ -776,6 +796,11 @@ class _GameScreenState extends State<GameScreen> {
                     _showOpeningWarning(incompleteOpening: true);
                     return;
                   }
+                  if (draggedCards.length == 1 &&
+                      !widget.game.canDiscard()) {
+                    _showDrawFirstWarning();
+                    return;
+                  }
                   setState(() {
                     if (widget.game.canDiscard() &&
                         widget.game.currentPlayerIndex == 0) {
@@ -965,7 +990,7 @@ class _GameScreenState extends State<GameScreen> {
 
     return Container(
       key: const ValueKey('table-surface'),
-      color: _tableSurfaceColor(),
+      color: tableSurfaceColor(),
       child: Stack(
         key: const ValueKey('three-player-board'),
         clipBehavior: Clip.none,
@@ -1210,7 +1235,7 @@ class _GameScreenState extends State<GameScreen> {
 
     return Container(
       key: const ValueKey('table-surface'),
-      color: _tableSurfaceColor(),
+      color: tableSurfaceColor(),
       child: Stack(
         key: const ValueKey('four-player-board'),
         clipBehavior: Clip.none,
@@ -1611,6 +1636,10 @@ class _GameScreenState extends State<GameScreen> {
         _showOpeningWarning(incompleteOpening: true);
         return;
       }
+      if (draggedCards.length == 1 && !widget.game.canDiscard()) {
+        _showDrawFirstWarning();
+        return;
+      }
       setState(() {
         if (draggedCards.length == 1 &&
             widget.game.canDiscard() &&
@@ -1763,6 +1792,8 @@ class _GameScreenState extends State<GameScreen> {
             if (!widget.game.canDiscard()) {
               if (_openingIsIncomplete) {
                 _showOpeningWarning(incompleteOpening: true);
+              } else {
+                _showDrawFirstWarning();
               }
               return;
             }
@@ -1822,7 +1853,9 @@ class _GameScreenState extends State<GameScreen> {
     if (widget.game.currentPlayerIndex == 0) return;
     final generation = _aiGeneration;
     final expectedPlayerIndex = widget.game.currentPlayerIndex;
-    Future.delayed(const Duration(seconds: 1), () {
+    _aiTimer?.cancel();
+    _aiTimer = Timer(const Duration(seconds: 1), () {
+      _aiTimer = null;
       if (!mounted ||
           generation != _aiGeneration ||
           widget.game.currentPlayerIndex != expectedPlayerIndex ||

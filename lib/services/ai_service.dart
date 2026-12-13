@@ -8,9 +8,7 @@ class AiService {
   AiService({required this.game});
 
   void playTurn() {
-    if (!game.firstTurnOfRound) {
-      game.drawCard();
-    }
+    game.drawCard();
 
     if (game.currentPlayer.hand.isEmpty) {
       game.endTurn();

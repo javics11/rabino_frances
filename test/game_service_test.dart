@@ -26,13 +26,15 @@ void main() {
     gameService = GameService(game: game);
   });
 
-  test('Drawing from the deck is rejected on the first turn', () {
+  test('Every turn begins with one draw, including the first turn', () {
     final initialHandSize = game.currentPlayer.hand.length;
 
     final result = gameService.drawFromDeck();
 
-    expect(result, isFalse);
-    expect(game.currentPlayer.hand.length, initialHandSize);
+    expect(result, isTrue);
+    expect(game.currentPlayer.hand.length, initialHandSize + 1);
+    expect(game.hasDrawnThisTurn, isTrue);
+    expect(gameService.drawFromDeck(), isFalse);
   });
 
   test('players start unopened with no opening progress', () {
@@ -87,6 +89,48 @@ void main() {
 
   test('rejected actions do not create undo snapshots', () {
     expect(gameService.createMeld([0, 1, 2]), isFalse);
+    expect(gameService.canUndo, isFalse);
+  });
+
+  test('mandatory draw rejects all table actions before drawing', () {
+    game.hasDrawnThisTurn = false;
+    final cards = [testCard(910, 4), testCard(911, 5), testCard(912, 6)];
+    game.currentPlayer.hand.addAll(cards);
+    game.currentPlayer.melds.add(
+      Meld(cards: [testCard(913, 7), testCard(914, 8), testCard(915, 9)]),
+    );
+    final handBefore = List.of(game.currentPlayer.hand);
+    final meldBefore = List.of(game.currentPlayer.melds.single.cards);
+
+    expect(gameService.createMeld([0, 1, 2]), isFalse);
+    expect(gameService.addCardsToMeld(0, [0]), isFalse);
+    expect(gameService.discardCard(cards.first), isFalse);
+    expect(game.endTurn(), isFalse);
+    expect(game.currentPlayer.hand, handBefore);
+    expect(game.currentPlayer.melds.single.cards, meldBefore);
+    expect(game.discardPile, isEmpty);
+    expect(game.currentPlayerIndex, 0);
+    expect(gameService.canUndo, isFalse);
+  });
+
+  test('GameService rejects meld addition before drawing without undo', () {
+    final existing = [testCard(916, 6), testCard(917, 5), testCard(918, 4)];
+    final addition = testCard(919, 7);
+    game.currentPlayer.hasOpened = true;
+    game.currentPlayer.melds.add(Meld(cards: List.of(existing)));
+    game.currentPlayer.hand.add(addition);
+    game.hasDrawnThisTurn = true;
+    final result = gameService.resolveAddCardsToMeld(0, [0])!;
+    game.hasDrawnThisTurn = false;
+    final handBefore = List.of(game.currentPlayer.hand);
+    final meldBefore = List.of(game.currentPlayer.melds.single.cards);
+
+    expect(
+      gameService.applyMeldAddition(0, [0], result.alternatives.single),
+      isFalse,
+    );
+    expect(game.currentPlayer.hand, handBefore);
+    expect(game.currentPlayer.melds.single.cards, meldBefore);
     expect(gameService.canUndo, isFalse);
   });
 
@@ -382,6 +426,7 @@ void main() {
   });
 
   test('Discarding a card moves it to the discard pile and ends the turn', () {
+    game.hasDrawnThisTurn = true;
     final card = game.deck.cards.removeLast();
     game.currentPlayer.hand.add(card);
 
@@ -395,6 +440,7 @@ void main() {
   });
 
   test('Creating a meld moves the selected cards out of the hand', () {
+    game.hasDrawnThisTurn = true;
     final firstCard = testCard(100, 5);
     final secondCard = testCard(101, 6);
     final thirdCard = testCard(102, 7);
@@ -410,6 +456,7 @@ void main() {
   });
 
   test('new melds accumulate opening points until 51', () {
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.currentPlayer.hand.addAll([
@@ -430,6 +477,7 @@ void main() {
   });
 
   test('a new meld reaching exactly 51 opens the player', () {
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.currentPlayer.hand.addAll([
@@ -447,6 +495,7 @@ void main() {
   });
 
   test('a single meld above 51 opens and completed opening is not recounted', () {
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.currentPlayer.hand.addAll([
@@ -468,6 +517,7 @@ void main() {
   });
 
   test('opening progress belongs to the active player', () {
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.currentPlayer.hand.addAll([
@@ -509,6 +559,7 @@ void main() {
   test('an incomplete opening blocks draw, discard, and turn progression', () {
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hand.addAll([
       testCard(127, 5),
       testCard(128, 6),
@@ -531,6 +582,7 @@ void main() {
   });
 
   test('opening meld extensions add only their incremental points', () {
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.currentPlayer.openingPoints = 0;
@@ -553,6 +605,7 @@ void main() {
   });
 
   test('an unregistered meld cannot be extended during opening', () {
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.currentPlayer.openingPoints = 0;
@@ -578,6 +631,7 @@ void main() {
   });
 
   test('opened players can add to existing melds normally', () {
+    game.hasDrawnThisTurn = true;
     game.currentPlayer.hasOpened = true;
     game.currentPlayer.openingState = OpeningState.completed;
     game.currentPlayer.melds.add(
@@ -590,6 +644,7 @@ void main() {
   });
 
   test('Adding cards to a meld removes them from the hand', () {
+    game.hasDrawnThisTurn = true;
     final existingCard = testCard(110, 5);
     final existingCard2 = testCard(111, 6);
     final newCard = testCard(112, 7);
@@ -762,6 +817,7 @@ void main() {
   });
 
   test('Inserting a card at the beginning of a meld', () {
+    game.hasDrawnThisTurn = true;
     final firstCard = testCard(120, 6);
     final secondCard = testCard(121, 7);
     final newCard = testCard(122, 5);
@@ -782,6 +838,7 @@ void main() {
   });
 
   test('Inserting a card in the middle of a meld', () {
+    game.hasDrawnThisTurn = true;
     final firstCard = testCard(130, 5);
     final secondCard = testCard(131, 7);
     final newCard = testCard(132, 6);
@@ -837,6 +894,7 @@ void main() {
   });
 
   test('Joker creation resolves and persists its assignment', () {
+    game.hasDrawnThisTurn = true;
     final cards = [
       testCard(220, 5),
       testCard(221, 6),
@@ -850,6 +908,7 @@ void main() {
   });
 
   test('Creates a meld at the requested table position', () {
+    game.hasDrawnThisTurn = true;
     final existingFirst = [testCard(230, 5), testCard(231, 6), testCard(232, 7)];
     final existingSecond = [testCard(233, 9), testCard(234, 10), testCard(235, 11)];
     final newCards = [testCard(236, 1), testCard(237, 2), testCard(238, 3)];
@@ -883,6 +942,7 @@ void main() {
   });
 
   test('Retrieves multiple run jokers atomically in one insertion', () {
+    game.hasDrawnThisTurn = true;
     const jokerA = CardModel(id: 300, isJoker: true);
     const jokerB = CardModel(id: 301, isJoker: true);
     final run = [
@@ -904,6 +964,7 @@ void main() {
   });
 
   test('Preserves a fixed joker for an ace-high extension', () {
+    game.hasDrawnThisTurn = true;
     const joker = CardModel(id: 310, isJoker: true);
     final meld = Meld(cards: [
       testCard(311, 13),
@@ -921,6 +982,7 @@ void main() {
   });
 
   test('Canonicalises a newly-created run before table insertion', () {
+    game.hasDrawnThisTurn = true;
     final cards = [
       testCard(320, 6),
       testCard(321, 4),
@@ -948,6 +1010,7 @@ void main() {
   });
 
   test('Forwards smart meld resolution and application through GameService', () {
+    game.hasDrawnThisTurn = true;
     final existing = [testCard(500, 6), testCard(501, 5), testCard(502, 4)];
     final addition = testCard(503, 7);
     game.currentPlayer.melds.add(Meld(cards: List.of(existing)));
@@ -961,6 +1024,7 @@ void main() {
   });
 
   test('Smart click pipeline applies a unique result independent of side', () {
+    game.hasDrawnThisTurn = true;
     final existing = [testCard(510, 6), testCard(511, 5), testCard(512, 4)];
     final addition = testCard(513, 7);
     game.currentPlayer.melds.add(Meld(cards: List.of(existing)));
@@ -985,6 +1049,7 @@ void main() {
   });
 
   test('Positional new-meld creation accepts index zero for an empty table', () {
+    game.hasDrawnThisTurn = true;
     final cards = [testCard(530, 6), testCard(531, 4), testCard(532, 5)];
     game.currentPlayer.hand.addAll(cards);
 

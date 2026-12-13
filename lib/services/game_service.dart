@@ -98,6 +98,7 @@ class GameService {
   }
 
   bool createMeld(List<int> handIndexes, {int? insertionIndex}) {
+    if (!game.hasDrawnThisTurn) return false;
     final snapshot = game.deepCopy();
     final success = game.createMeld(handIndexes, insertionIndex: insertionIndex);
     if (success) _record(snapshot);
@@ -109,6 +110,9 @@ class GameService {
     List<int> handIndexes, {
     int? insertionIndex,
   }) {
+    if (!game.hasDrawnThisTurn) {
+      return const MeldCreationResult(MeldArrangementStatus.invalid);
+    }
     final snapshot = game.deepCopy();
     final result = game.createMeldResult(
       handIndexes,
@@ -124,6 +128,7 @@ class GameService {
     List<int> handIndexes, {
     int? insertionIndex,
   }) {
+    if (!game.hasDrawnThisTurn) return false;
     final snapshot = game.deepCopy();
     final success = game.addCardsToMeld(
       meldIndex,
@@ -147,6 +152,7 @@ class GameService {
     List<int> handIndexes,
     MeldAdditionAlternative alternative,
   ) {
+    if (!game.hasDrawnThisTurn) return false;
     final snapshot = game.deepCopy();
     final success = game.applyMeldAddition(meldIndex, handIndexes, alternative);
     if (success) _record(snapshot);

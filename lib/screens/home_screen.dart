@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../models/game_state.dart';
 import '../services/game_factory.dart';
 import '../services/game_persistence.dart';
 import '../services/player_name_settings.dart';
 import 'game_screen.dart';
+import 'dealer_selection_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -34,18 +36,25 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _startNewGame() async {
     final names = await widget.playerNameSettings.load();
-    final game = GameFactory.createNewGame(
+    final game = GameFactory.createDealerSelectionGame(
       playerCount: selectedPlayerCount,
       names: names,
     );
     await widget.persistence.saveGame(game);
     if (!mounted) return;
     Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => GameScreen(
-        game: game,
-        persistence: widget.persistence,
-        playerNameSettings: widget.playerNameSettings,
-      ),
+      builder: (_) => game.phase == GamePhase.dealerSelection ||
+              game.phase == GamePhase.readyForNextMatch
+          ? DealerSelectionScreen(
+              game: game,
+              persistence: widget.persistence,
+              playerNameSettings: widget.playerNameSettings,
+            )
+          : GameScreen(
+              game: game,
+              persistence: widget.persistence,
+              playerNameSettings: widget.playerNameSettings,
+            ),
     )).then((_) => _refreshSavedGame());
   }
 
@@ -60,11 +69,18 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => GameScreen(
-        game: game,
-        persistence: widget.persistence,
-        playerNameSettings: widget.playerNameSettings,
-      ),
+      builder: (_) => game.phase == GamePhase.dealerSelection ||
+              game.phase == GamePhase.readyForNextMatch
+          ? DealerSelectionScreen(
+              game: game,
+              persistence: widget.persistence,
+              playerNameSettings: widget.playerNameSettings,
+            )
+          : GameScreen(
+              game: game,
+              persistence: widget.persistence,
+              playerNameSettings: widget.playerNameSettings,
+            ),
     )).then((_) => _refreshSavedGame());
   }
 
