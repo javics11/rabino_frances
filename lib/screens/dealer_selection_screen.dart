@@ -14,11 +14,17 @@ import '../widgets/card_widget.dart';
 import '../widgets/meld_orientation.dart';
 import 'game_screen.dart';
 
+const bool _logSaveStackTraces = bool.fromEnvironment(
+  'LOG_SAVE_STACK_TRACES',
+  defaultValue: false,
+);
+
 class DealerSelectionScreen extends StatefulWidget {
   final Game game;
   final GamePersistence persistence;
   final MeldOrientation initialMeldOrientation;
   final PlayerNameSettingsPersistence playerNameSettings;
+  final void Function(String message)? onPersistenceError;
 
   const DealerSelectionScreen({
     super.key,
@@ -26,6 +32,7 @@ class DealerSelectionScreen extends StatefulWidget {
     this.persistence = const SharedPreferencesGamePersistence(),
     this.initialMeldOrientation = MeldOrientation.vertical,
     this.playerNameSettings = const SharedPreferencesPlayerNameSettings(),
+    this.onPersistenceError,
   });
 
   @override
@@ -41,6 +48,8 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
   int _generation = 0;
   bool _isLeaving = false;
   bool _allowPop = false;
+  bool _transitionRetryAvailable = false;
+  bool _transitionInProgress = false;
 
   DealerSelectionState? get selection => widget.game.dealerSelection;
 
@@ -69,19 +78,34 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
     super.dispose();
   }
 
-  Future<void> _saveGame() {
+  Future<bool> _saveGame() {
     final snapshot = widget.game.deepCopy();
-    _pendingSave = _pendingSave.then((_) async {
-      await widget.persistence.saveGame(snapshot);
+    final save = _pendingSave.then((_) async {
+      try {
+        await widget.persistence.saveGame(snapshot);
+        return true;
+      } catch (error, stackTrace) {
+        final message = _logSaveStackTraces
+            ? 'Failed to save dealer selection: $error\n$stackTrace'
+            : 'Failed to save dealer selection: $error';
+        if (widget.onPersistenceError case final onError?) {
+          onError(message);
+        } else {
+          debugPrint(message);
+        }
+        return false;
+      }
     });
-    return _pendingSave;
+    _pendingSave = save.then((_) {});
+    return save;
   }
 
   Future<void> _leaveToMenu() async {
-    if (_isLeaving) {
+    if (_isLeaving || _transitionInProgress) {
       return;
     }
     _isLeaving = true;
+    _generation++;
     _transitionTimer?.cancel();
     _transitionTimer = null;
     _aiTimer?.cancel();
@@ -89,7 +113,18 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
       setState(() {});
     }
     final navigator = Navigator.of(context);
-    await _saveGame();
+    final saved = await _saveGame();
+    if (!saved) {
+      _isLeaving = false;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo guardar la partida.')),
+        );
+        setState(() {});
+        _resumePendingWorkAfterFailedLeave();
+      }
+      return;
+    }
     if (!mounted) {
       return;
     }
@@ -99,13 +134,21 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
   }
 
   void _scheduleAiSelections([Duration delay = Duration.zero]) {
+    if (!mounted ||
+        _isLeaving ||
+        widget.game.phase != GamePhase.dealerSelection) {
+      return;
+    }
     _aiTimer?.cancel();
     _aiTimer = Timer(delay, _runAiSelections);
   }
 
   Future<void> _runAiSelections() async {
     final generation = _generation;
-    if (!mounted || widget.game.phase != GamePhase.dealerSelection) {
+    if (!mounted ||
+        _isLeaving ||
+        generation != _generation ||
+        widget.game.phase != GamePhase.dealerSelection) {
       return;
     }
     final state = selection;
@@ -134,6 +177,9 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
   }
 
   bool _drawCard(int playerIndex, {int? cardIndex}) {
+    if (_isLeaving || widget.game.phase != GamePhase.dealerSelection) {
+      return false;
+    }
     final beforeRound = selection?.roundNumber;
     final beforeDrawCount = selection?.draws.length;
     final beforeRemaining = selection?.remainingCards.length;
@@ -182,19 +228,41 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
   }
 
   void _scheduleFirstMatchTransition() {
-    if (_transitionTimer != null) {
+    if (_isLeaving ||
+        _transitionRetryAvailable ||
+        _transitionInProgress ||
+        _transitionTimer != null) {
       return;
     }
     _transitionTimer = Timer(const Duration(seconds: 3), () async {
       _transitionTimer = null;
-      if (!mounted || widget.game.phase != GamePhase.readyForNextMatch) {
+      if (!mounted ||
+          _isLeaving ||
+          _transitionInProgress ||
+          widget.game.phase != GamePhase.readyForNextMatch) {
         return;
       }
+      _transitionInProgress = true;
+      final beforeTransition = widget.game.deepCopy();
       widget.game.startFirstMatch();
-      await _saveGame();
-      if (!mounted) {
+      final saved = await _saveGame();
+      _transitionInProgress = false;
+      if (!saved) {
+        widget.game.restoreFrom(beforeTransition);
+        _transitionRetryAvailable = true;
+        _message = 'La partida está lista para comenzar. Vuelve a intentarlo.';
+        if (mounted) {
+          setState(() {});
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No se pudo guardar la partida.')),
+          );
+        }
         return;
       }
+      if (!mounted || _isLeaving) {
+        return;
+      }
+      _transitionRetryAvailable = false;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
           builder: (_) => GameScreen(
@@ -206,6 +274,36 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
         ),
       );
     });
+  }
+
+  void _retryFirstMatchTransition() {
+    if (!_transitionRetryAvailable || _isLeaving || _transitionInProgress) {
+      return;
+    }
+    _transitionRetryAvailable = false;
+    setState(() {});
+    _scheduleFirstMatchTransition();
+  }
+
+  void _resumePendingWorkAfterFailedLeave() {
+    if (!mounted || _isLeaving || _transitionRetryAvailable) return;
+    if (widget.game.phase == GamePhase.readyForNextMatch &&
+        widget.game.dealerIndex != null) {
+      _scheduleFirstMatchTransition();
+      return;
+    }
+    if (widget.game.phase != GamePhase.dealerSelection) return;
+    final state = selection;
+    if (state == null) return;
+    final humanMustDraw = state.eligiblePlayerIndices.contains(0) &&
+        !state.currentRoundDraws.containsKey(0);
+    final aiSelectionPending = state.eligiblePlayerIndices.any(
+      (playerIndex) =>
+          playerIndex != 0 && !state.currentRoundDraws.containsKey(playerIndex),
+    );
+    if (!humanMustDraw && aiSelectionPending) {
+      _scheduleAiSelections(const Duration(seconds: 1));
+    }
   }
 
   Map<int, DealerSelectionDraw> get _visibleDraws {
@@ -411,6 +509,12 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
                         key: const ValueKey('dealer-selection-message'),
                         textAlign: TextAlign.center,
                       ),
+                      if (_transitionRetryAvailable)
+                        ElevatedButton(
+                          key: const ValueKey('retry-first-match-button'),
+                          onPressed: _retryFirstMatchTransition,
+                          child: const Text('Intentar de nuevo'),
+                        ),
                       if (_waitingForTieBreak)
                         const Text('Contin\u00faa la elecci\u00f3n.'),
                     ],

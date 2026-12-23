@@ -243,6 +243,7 @@ void main() {
     expect(game.firstTurnOfRound, isTrue);
     expect(game.hasDrawnThisTurn, isTrue);
     expect(game.phase, GamePhase.playing);
+    expect(game.dealerSelection, isNull);
   });
 
   test('starting the first match is idempotent after the phase changes', () {
@@ -269,5 +270,30 @@ void main() {
       handIds,
     );
     expect(game.deck.cards.map((card) => card.id).toList(), deckIds);
+  });
+
+  test('startFirstMatch rejects a normal between-round game', () {
+    final game = GameFactory.createNewGame(playerCount: 2)
+      ..phase = GamePhase.readyForNextMatch
+      ..dealerIndex = 0;
+    game.matchHistory.add(MatchResult(
+      matchNumber: 1,
+      dealerIndex: 0,
+      startingPlayerIndex: 1,
+      closingPlayerIndex: 1,
+      penaltyPoints: const {0: 0, 1: 0},
+      accumulatedPoints: const {0: 0, 1: 0},
+    ));
+    final before = game.deepCopy();
+
+    game.startFirstMatch();
+
+    expect(game.phase, before.phase);
+    expect(game.matchNumber, before.matchNumber);
+    expect(game.dealerIndex, before.dealerIndex);
+    expect(
+      game.players.map((player) => player.hand.map((card) => card.id).toList()).toList(),
+      before.players.map((player) => player.hand.map((card) => card.id).toList()).toList(),
+    );
   });
 }

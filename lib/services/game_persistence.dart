@@ -30,7 +30,8 @@ class SharedPreferencesGamePersistence implements GamePersistence {
   @override
   Future<void> saveGame(Game game) async {
     final preferences = await SharedPreferences.getInstance();
-    await preferences.setString(_key, jsonEncode(_encodeGame(game)));
+    final saved = await preferences.setString(_key, jsonEncode(_encodeGame(game)));
+    if (!saved) throw StateError('Could not save the game.');
   }
 
   @override

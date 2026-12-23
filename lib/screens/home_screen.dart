@@ -25,6 +25,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const supportedPlayerCounts = [2, 3, 4];
   int selectedPlayerCount = 2;
   bool? hasSavedGame;
+  bool _homeActionInProgress = false;
 
   @override
   void initState() { super.initState(); _refreshSavedGame(); }
@@ -35,53 +36,98 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _startNewGame() async {
-    final names = await widget.playerNameSettings.load();
-    final game = GameFactory.createDealerSelectionGame(
-      playerCount: selectedPlayerCount,
-      names: names,
-    );
-    await widget.persistence.saveGame(game);
-    if (!mounted) return;
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => game.phase == GamePhase.dealerSelection ||
-              game.phase == GamePhase.readyForNextMatch
-          ? DealerSelectionScreen(
-              game: game,
-              persistence: widget.persistence,
-              playerNameSettings: widget.playerNameSettings,
-            )
-          : GameScreen(
-              game: game,
-              persistence: widget.persistence,
-              playerNameSettings: widget.playerNameSettings,
+    if (_homeActionInProgress) return;
+    setState(() => _homeActionInProgress = true);
+    try {
+      if (await widget.persistence.hasSavedGame()) {
+        if (!mounted) return;
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('¿Empezar una nueva partida?'),
+            content: const Text(
+              'Ya tienes una partida guardada. Si empiezas una nueva, '
+              'perderás el progreso de la partida anterior.',
             ),
-    )).then((_) => _refreshSavedGame());
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Nueva partida'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || confirmed != true) return;
+      }
+
+      final names = await widget.playerNameSettings.load();
+      final game = GameFactory.createDealerSelectionGame(
+        playerCount: selectedPlayerCount,
+        names: names,
+      );
+      await widget.persistence.saveGame(game);
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => DealerSelectionScreen(
+          game: game,
+          persistence: widget.persistence,
+          playerNameSettings: widget.playerNameSettings,
+        ),
+      ));
+      if (mounted) await _refreshSavedGame();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo guardar la nueva partida: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _homeActionInProgress = false);
+    }
   }
 
   Future<void> _continueGame() async {
-    final game = await widget.persistence.loadGame();
-    if (!mounted) return;
-    if (game == null) {
-      setState(() => hasSavedGame = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No se pudo cargar la partida guardada.')),
-      );
-      return;
+    if (_homeActionInProgress) return;
+    setState(() => _homeActionInProgress = true);
+    try {
+      final game = await widget.persistence.loadGame();
+      if (!mounted) return;
+      if (game == null) {
+        setState(() => hasSavedGame = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo cargar la partida guardada.')),
+        );
+        return;
+      }
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => game.phase == GamePhase.dealerSelection ||
+                (game.phase == GamePhase.readyForNextMatch &&
+                    game.dealerSelection != null)
+            ? DealerSelectionScreen(
+                game: game,
+                persistence: widget.persistence,
+                playerNameSettings: widget.playerNameSettings,
+              )
+            : GameScreen(
+                game: game,
+                persistence: widget.persistence,
+                playerNameSettings: widget.playerNameSettings,
+              ),
+      ));
+      if (mounted) await _refreshSavedGame();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo cargar la partida guardada: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _homeActionInProgress = false);
     }
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => game.phase == GamePhase.dealerSelection ||
-              game.phase == GamePhase.readyForNextMatch
-          ? DealerSelectionScreen(
-              game: game,
-              persistence: widget.persistence,
-              playerNameSettings: widget.playerNameSettings,
-            )
-          : GameScreen(
-              game: game,
-              persistence: widget.persistence,
-              playerNameSettings: widget.playerNameSettings,
-            ),
-    )).then((_) => _refreshSavedGame());
   }
 
   @override
@@ -101,13 +147,15 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 32),
                     ElevatedButton(
                       key: const ValueKey('new-game-button'),
-                      onPressed: _startNewGame,
+                      onPressed: _homeActionInProgress ? null : _startNewGame,
                       child: const Text('Nueva partida'),
                     ),
                     const SizedBox(height: 12),
                     ElevatedButton(
                       key: const ValueKey('continue-game-button'),
-                      onPressed: hasSavedGame == true ? _continueGame : null,
+                      onPressed: hasSavedGame == true && !_homeActionInProgress
+                          ? _continueGame
+                          : null,
                       child: const Text('Continuar partida'),
                     ),
                     const SizedBox(height: 24),

@@ -1,5 +1,6 @@
 import '../models/card.dart';
 import '../models/game.dart';
+import '../models/game_state.dart';
 import '../rules/rabino_rules.dart';
 import 'sort_service.dart';
 
@@ -11,18 +12,42 @@ class GameService {
 
   GameService({required this.game, this.onChanged});
 
-  bool get canUndo => _undoHistory.isNotEmpty;
+  bool get canUndo =>
+      game.phase == GamePhase.playing && _undoHistory.isNotEmpty;
 
   int get undoHistoryLength => _undoHistory.length;
 
   bool undo() {
-    if (_undoHistory.isEmpty) return false;
+    if (game.phase != GamePhase.playing || _undoHistory.isEmpty) {
+      return false;
+    }
     game.restoreFrom(_undoHistory.removeLast());
     onChanged?.call();
     return true;
   }
 
   bool canCancelOpening() => game.canCancelOpening();
+
+  bool resolveHumanRejoining(bool accept) {
+    final success = game.resolveHumanRejoining(accept);
+    if (success) onChanged?.call();
+    return success;
+  }
+
+  bool resolveCompletedMatch() {
+    final success = game.resolveCompletedMatch();
+    if (success) onChanged?.call();
+    return success;
+  }
+
+  bool startNextMatch() {
+    final success = game.startNextMatch();
+    if (success) {
+      _undoHistory.clear();
+      onChanged?.call();
+    }
+    return success;
+  }
 
   bool cancelOpening() {
     if (!game.canCancelOpening()) return false;
@@ -44,17 +69,17 @@ class GameService {
     _undoHistory.add(snapshot);
   }
 
+  void _clearHistoryIfMatchFinished() {
+    if (game.phase != GamePhase.playing) _undoHistory.clear();
+  }
+
   bool drawFromDeck() {
     if (!game.canDraw()) {
       return false;
     }
 
-    if (game.deck.cards.isEmpty) {
-      return false;
-    }
-
     final snapshot = game.deepCopy();
-    game.drawCard();
+    if (!game.drawCard()) return false;
     _record(snapshot);
     onChanged?.call();
 
@@ -92,6 +117,7 @@ class GameService {
     final snapshot = game.deepCopy();
     game.discardCard(index);
     _record(snapshot);
+    _clearHistoryIfMatchFinished();
     onChanged?.call();
 
     return true;
@@ -102,6 +128,7 @@ class GameService {
     final snapshot = game.deepCopy();
     final success = game.createMeld(handIndexes, insertionIndex: insertionIndex);
     if (success) _record(snapshot);
+    _clearHistoryIfMatchFinished();
     if (success) onChanged?.call();
     return success;
   }
@@ -119,6 +146,7 @@ class GameService {
       insertionIndex: insertionIndex,
     );
     if (result.success) _record(snapshot);
+    _clearHistoryIfMatchFinished();
     if (result.success) onChanged?.call();
     return result;
   }
@@ -136,6 +164,7 @@ class GameService {
       insertionIndex: insertionIndex,
     );
     if (success) _record(snapshot);
+    _clearHistoryIfMatchFinished();
     if (success) onChanged?.call();
     return success;
   }
@@ -156,6 +185,7 @@ class GameService {
     final snapshot = game.deepCopy();
     final success = game.applyMeldAddition(meldIndex, handIndexes, alternative);
     if (success) _record(snapshot);
+    _clearHistoryIfMatchFinished();
     if (success) onChanged?.call();
     return success;
   }

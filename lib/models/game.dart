@@ -167,7 +167,11 @@ class Game {
   }
 
   void startFirstMatch() {
-    if (phase != GamePhase.readyForNextMatch || dealerIndex == null) return;
+    if (phase != GamePhase.readyForNextMatch ||
+        dealerIndex == null ||
+        dealerSelection == null) {
+      return;
+    }
     startingPlayerIndex ??= (dealerIndex! + 1) % players.length;
     deck.shuffle();
     for (final player in players) {
@@ -190,7 +194,63 @@ class Game {
     hasDrawnThisTurn = true;
     turnId = 0;
     openingAttemptSnapshot = null;
+    dealerSelection = null;
     phase = GamePhase.playing;
+  }
+
+  int? _nextParticipatingIndex(int fromIndex) {
+    for (var offset = 1; offset <= players.length; offset++) {
+      final index = (fromIndex + offset) % players.length;
+      if (players[index].isParticipating) return index;
+    }
+    return null;
+  }
+
+  bool startNextMatch() {
+    if (phase != GamePhase.readyForNextMatch ||
+        matchHistory.isEmpty ||
+        dealerIndex == null ||
+        players.where((player) => player.isParticipating).length < 2) {
+      return false;
+    }
+
+    final nextDealer = _nextParticipatingIndex(dealerIndex!);
+    if (nextDealer == null) return false;
+    final nextStarter = _nextParticipatingIndex(nextDealer);
+    if (nextStarter == null) return false;
+
+    final freshDeck = Deck()..shuffle();
+    deck.cards
+      ..clear()
+      ..addAll(freshDeck.cards);
+    discardPile.clear();
+
+    for (final player in players) {
+      player.hand.clear();
+      player.melds.clear();
+      player.hasOpened = false;
+      player.openingState = OpeningState.notStarted;
+      player.openingPoints = 0;
+      player.openingMeldCardIds.clear();
+    }
+
+    for (var card = 0; card < 14; card++) {
+      for (final player in players) {
+        if (player.isParticipating) player.hand.add(deck.cards.removeLast());
+      }
+    }
+    players[nextStarter].hand.add(deck.cards.removeLast());
+
+    dealerIndex = nextDealer;
+    startingPlayerIndex = nextStarter;
+    currentPlayerIndex = nextStarter;
+    matchNumber++;
+    firstTurnOfRound = true;
+    hasDrawnThisTurn = true;
+    turnId = 0;
+    openingAttemptSnapshot = null;
+    phase = GamePhase.playing;
+    return true;
   }
 
   void _restartDealerSelection(DealerSelectionState selection) {
@@ -216,24 +276,37 @@ class Game {
   }
 
   bool canDraw() {
-    return !hasDrawnThisTurn &&
+    return phase == GamePhase.playing &&
+        !hasDrawnThisTurn &&
         currentPlayer.openingState != OpeningState.inProgress;
   }
 
   bool canDiscard() {
-    return hasDrawnThisTurn &&
+    return phase == GamePhase.playing &&
+        hasDrawnThisTurn &&
         currentPlayer.openingState != OpeningState.inProgress;
   }
 
-  void drawCard() {
-    if (!canDraw() || deck.cards.isEmpty) {
-      return;
+  bool drawCard() {
+    if (!canDraw()) return false;
+    if (deck.cards.isEmpty) {
+      if (discardPile.length < 2) return false;
+      final latestDiscard = discardPile.removeLast();
+      final recycled = List<CardModel>.of(discardPile);
+      discardPile
+        ..clear()
+        ..add(latestDiscard);
+      final recycledDeck = Deck()..cards.clear();
+      recycledDeck.cards.addAll(recycled);
+      recycledDeck.shuffle();
+      deck.cards.addAll(recycledDeck.cards);
     }
 
     currentPlayer.hand.add(deck.cards.removeLast());
 
     hasDrawnThisTurn = true;
     _captureOpeningAttempt(OpeningDrawSource.stock);
+    return true;
   }
 
   void drawFromDiscard() {
@@ -255,7 +328,7 @@ class Game {
   }
 
   void discardCard(int handIndex) {
-    if (!canDiscard() ||
+    if (phase != GamePhase.playing || !canDiscard() ||
         handIndex < 0 ||
         handIndex >= currentPlayer.hand.length) {
       return;
@@ -263,6 +336,7 @@ class Game {
 
     discardPile.add(currentPlayer.hand.removeAt(handIndex));
 
+    if (_finishMatchIfHandEmpty()) return;
     endTurn();
   }
 
@@ -277,7 +351,7 @@ class Game {
     List<int> handIndexes, {
     int? insertionIndex,
   }) {
-    if (!hasDrawnThisTurn || handIndexes.isEmpty) {
+    if (phase != GamePhase.playing || !hasDrawnThisTurn || handIndexes.isEmpty) {
       return const MeldCreationResult(MeldArrangementStatus.invalid);
     }
 
@@ -328,6 +402,7 @@ class Game {
       if (points != null) player.recordOpeningMeld(newMeld, points);
     }
     _clearCompletedOpeningAttempt();
+    _finishMatchIfHandEmpty();
 
     return const MeldCreationResult(MeldArrangementStatus.unique);
   }
@@ -337,7 +412,7 @@ class Game {
     List<int> handIndexes, {
     int? insertionIndex,
   }) {
-    if (!hasDrawnThisTurn || handIndexes.isEmpty) {
+    if (phase != GamePhase.playing || !hasDrawnThisTurn || handIndexes.isEmpty) {
       return false;
     }
 
@@ -425,6 +500,9 @@ class Game {
     if (!resolution.isValid) {
       return false;
     }
+    if (!player.hasOpened && retrievedIndexes.isNotEmpty) {
+      return false;
+    }
 
     final finalCards = <CardModel>[];
     for (int index = 0; index < candidateCards.length; index++) {
@@ -462,6 +540,7 @@ class Game {
       player.recordOpeningExtension(updatedMeld, additionalPoints);
     }
     _clearCompletedOpeningAttempt();
+    _finishMatchIfHandEmpty();
 
     return true;
   }
@@ -480,10 +559,39 @@ class Game {
       return null;
     }
     final additions = indexes.map((index) => currentPlayer.hand[index]).toList();
-    return RabinoRules.resolveAddCardsToMeld(
+    final result = RabinoRules.resolveAddCardsToMeld(
       currentPlayer.melds[meldIndex],
       additions,
     );
+    if (currentPlayer.hasOpened) return result;
+    return MeldAdditionResult(
+      result.alternatives
+          .where((alternative) => alternative.retrievedJokers.isEmpty)
+          .toList(),
+    );
+  }
+
+  bool wouldRetrieveJokerBeforeOpening(
+    int meldIndex,
+    List<int> handIndexes,
+  ) {
+    final player = currentPlayer;
+    if (player.hasOpened ||
+        meldIndex < 0 ||
+        meldIndex >= player.melds.length ||
+        handIndexes.isEmpty) {
+      return false;
+    }
+    final indexes = handIndexes.toList()..sort();
+    if (indexes.toSet().length != indexes.length ||
+        indexes.any((index) => index < 0 || index >= player.hand.length)) {
+      return false;
+    }
+    final additions = indexes.map((index) => player.hand[index]).toList();
+    return RabinoRules.resolveAddCardsToMeld(
+      player.melds[meldIndex],
+      additions,
+    ).alternatives.any((alternative) => alternative.retrievedJokers.isNotEmpty);
   }
 
   bool applyMeldAddition(
@@ -491,7 +599,10 @@ class Game {
     List<int> handIndexes,
     MeldAdditionAlternative alternative,
   ) {
-    if (!hasDrawnThisTurn) return false;
+    if (phase != GamePhase.playing || !hasDrawnThisTurn) return false;
+    if (!currentPlayer.hasOpened && alternative.retrievedJokers.isNotEmpty) {
+      return false;
+    }
     if (!currentPlayer.hasOpened &&
         (currentPlayer.openingState != OpeningState.inProgress ||
             meldIndex < 0 ||
@@ -543,6 +654,7 @@ class Game {
     if (!player.hasOpened) {
       player.recordOpeningExtension(updatedMeld, additionalPoints);
     }
+    _finishMatchIfHandEmpty();
     return true;
   }
 
@@ -595,22 +707,32 @@ class Game {
   }
 
   bool endTurn() {
-    if (!hasDrawnThisTurn ||
+    if (phase != GamePhase.playing || !hasDrawnThisTurn ||
+        players.isEmpty ||
+        currentPlayerIndex < 0 || currentPlayerIndex >= players.length ||
+        !currentPlayer.isParticipating ||
         (currentPlayer.openingState == OpeningState.inProgress &&
         !currentPlayer.hasOpened)) {
       return false;
     }
+
+    final nextPlayerIndex = _nextParticipatingIndex(currentPlayerIndex);
+    if (nextPlayerIndex == null || nextPlayerIndex == currentPlayerIndex) {
+      return false;
+    }
+
     hasDrawnThisTurn = false;
     openingAttemptSnapshot = null;
 
     firstTurnOfRound = false;
     turnId++;
 
-    currentPlayerIndex = (currentPlayerIndex + 1) % players.length;
+    currentPlayerIndex = nextPlayerIndex;
     return true;
   }
 
   bool canCancelOpening() {
+    if (phase != GamePhase.playing) return false;
     final snapshot = openingAttemptSnapshot;
     if (snapshot == null || snapshot.playerIndex != currentPlayerIndex ||
         snapshot.turnId != turnId || currentPlayer.hasOpened ||
@@ -659,6 +781,175 @@ class Game {
     hasDrawnThisTurn = snapshot.drawSource == OpeningDrawSource.stock;
     openingAttemptSnapshot = null;
     return true;
+  }
+
+  bool _finishMatchIfHandEmpty() {
+    if (phase != GamePhase.playing || currentPlayer.hand.isNotEmpty) {
+      return false;
+    }
+    if (!currentPlayer.hasOpened &&
+        currentPlayer.openingState == OpeningState.inProgress) {
+      return false;
+    }
+
+    final penalties = <int, int>{};
+    final accumulated = <int, int>{};
+    for (int index = 0; index < players.length; index++) {
+      final player = players[index];
+      if (!player.isParticipating) continue;
+      final penalty = index == currentPlayerIndex
+          ? 0
+          : player.hand.fold(0, (total, card) => total + _cardPenalty(card));
+      penalties[index] = penalty;
+      player.accumulatedPoints += penalty;
+      accumulated[index] = player.accumulatedPoints;
+    }
+
+    matchHistory.add(
+      MatchResult(
+        matchNumber: matchNumber,
+        dealerIndex: dealerIndex,
+        startingPlayerIndex: startingPlayerIndex,
+        closingPlayerIndex: currentPlayerIndex,
+        penaltyPoints: penalties,
+        accumulatedPoints: accumulated,
+      ),
+    );
+    openingAttemptSnapshot = null;
+    phase = GamePhase.matchFinished;
+    _resolvePostMatchRejoining();
+    return true;
+  }
+
+  bool resolveCompletedMatch() {
+    if (phase != GamePhase.matchFinished || matchHistory.isEmpty) {
+      return false;
+    }
+    _resolvePostMatchRejoining();
+    return true;
+  }
+
+  void _resolvePostMatchRejoining() {
+    if (phase != GamePhase.matchFinished || matchHistory.isEmpty) return;
+
+    final safeIndices = <int>[
+      for (int index = 0; index < players.length; index++)
+        if (players[index].isParticipating &&
+            players[index].accumulatedPoints <= 150)
+          index,
+    ];
+    final safeScores = [
+      for (final index in safeIndices) players[index].accumulatedPoints,
+    ];
+    final eligibleScore = safeScores.length >= 2
+        ? safeScores.reduce((a, b) => a > b ? a : b)
+        : null;
+    var awaitingHuman = false;
+
+    for (int index = 0; index < players.length; index++) {
+      final player = players[index];
+      if (!player.isParticipating || player.accumulatedPoints <= 150) continue;
+
+      if (eligibleScore == null) {
+        player.isParticipating = false;
+        continue;
+      }
+      if (index == 0) {
+        awaitingHuman = true;
+        continue;
+      }
+      _acceptRejoining(index, eligibleScore);
+    }
+
+    if (awaitingHuman) {
+      phase = GamePhase.awaitingRejoinDecision;
+    } else {
+      _finishPartidaIfResolved();
+    }
+  }
+
+  bool resolveHumanRejoining(bool accept) {
+    if (phase != GamePhase.awaitingRejoinDecision ||
+        !players.first.isParticipating ||
+        players.first.accumulatedPoints <= 150) {
+      return false;
+    }
+
+    if (!accept) {
+      players.first.isParticipating = false;
+      winnerIndex = null;
+      phase = GamePhase.gameFinished;
+      return true;
+    }
+
+    final safeScores = [
+      for (int index = 1; index < players.length; index++)
+        if (players[index].isParticipating &&
+            players[index].accumulatedPoints <= 150)
+          players[index].accumulatedPoints,
+    ];
+    if (safeScores.length < 2) return false;
+    final adjustedScore = safeScores.reduce((a, b) => a > b ? a : b);
+    _acceptRejoining(0, adjustedScore);
+    phase = GamePhase.matchFinished;
+    _finishPartidaIfResolved();
+    return true;
+  }
+
+  int? get humanRejoiningScore {
+    if (phase != GamePhase.awaitingRejoinDecision ||
+        !players.first.isParticipating ||
+        players.first.accumulatedPoints <= 150) {
+      return null;
+    }
+    final safeScores = [
+      for (final player in players)
+        if (player.isParticipating && player.accumulatedPoints <= 150)
+          player.accumulatedPoints,
+    ];
+    if (safeScores.length < 2) return null;
+    return safeScores.reduce((a, b) => a > b ? a : b);
+  }
+
+  void _acceptRejoining(int playerIndex, int adjustedScore) {
+    final player = players[playerIndex];
+    final previousScore = player.accumulatedPoints;
+    player.accumulatedPoints = adjustedScore;
+    player.rejoiningCount++;
+    rejoiningHistory.add(
+      RejoiningEvent(
+        eventId: rejoiningHistory.length + 1,
+        playerIndex: playerIndex,
+        matchNumber: matchNumber,
+        closingPlayerIndex: matchHistory.last.closingPlayerIndex,
+        adjustedScore: adjustedScore,
+      ),
+    );
+    // Keep the previous value available to the debugger without changing the
+    // established RejoiningEvent schema.
+    assert(previousScore > 150);
+  }
+
+  void _finishPartidaIfResolved() {
+    final active = [
+      for (int index = 0; index < players.length; index++)
+        if (players[index].isParticipating) index,
+    ];
+    if (active.length <= 1) {
+      winnerIndex = active.length == 1 ? active.single : null;
+      phase = GamePhase.gameFinished;
+    } else {
+      phase = GamePhase.readyForNextMatch;
+    }
+  }
+
+  static int _cardPenalty(CardModel card) {
+    if (card.isJoker) return 20;
+    final rank = card.rank;
+    if (rank == null) return 0;
+    if (rank == 1) return 11;
+    if (rank >= 11) return 10;
+    return rank;
   }
 
   void _captureOpeningAttempt(

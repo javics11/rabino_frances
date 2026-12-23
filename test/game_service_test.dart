@@ -138,6 +138,7 @@ void main() {
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.firstTurnOfRound = false;
+    game.currentPlayer.hand.add(testCard(960, 2));
     final handBefore = List.of(game.currentPlayer.hand);
 
     expect(gameService.drawFromDeck(), isTrue);
@@ -259,6 +260,7 @@ void main() {
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.firstTurnOfRound = false;
+    game.currentPlayer.hand.add(testCard(1002, 2));
 
     expect(gameService.drawFromDeck(), isTrue);
     expect(game.currentPlayer.openingState, OpeningState.notStarted);
@@ -429,6 +431,7 @@ void main() {
     game.hasDrawnThisTurn = true;
     final card = game.deck.cards.removeLast();
     game.currentPlayer.hand.add(card);
+    game.currentPlayer.hand.add(testCard(1001, 2));
 
     final result = gameService.discardCard(card);
 
@@ -502,6 +505,7 @@ void main() {
       testCard(131, 1),
       for (int rank = 13; rank >= 2; rank--) testCard(130 + rank, rank),
       testCard(150, 1),
+      testCard(154, 4),
     ]);
     expect(gameService.createMeld(List<int>.generate(14, (index) => index)), isTrue);
     expect(game.currentPlayer.openingPoints, 96);
@@ -512,7 +516,7 @@ void main() {
       testCard(152, 8),
       testCard(153, 9),
     ]);
-    expect(gameService.createMeld([0, 1, 2]), isTrue);
+    expect(gameService.createMeld([1, 2, 3]), isTrue);
     expect(game.currentPlayer.openingPoints, 96);
   });
 

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/game.dart';
+import '../models/game_state.dart';
 import '../models/player.dart';
 import '../models/meld.dart';
 import '../models/card.dart';
@@ -25,6 +26,12 @@ import '../presentation/player_seat.dart';
 import '../presentation/four_player_table_geometry.dart';
 import '../services/player_name_settings.dart';
 import 'dealer_selection_screen.dart';
+import 'scoreboard_screen.dart';
+
+const bool _logSaveStackTraces = bool.fromEnvironment(
+  'LOG_SAVE_STACK_TRACES',
+  defaultValue: false,
+);
 
 Color tableSurfaceColor() => Colors.green.shade200;
 
@@ -55,6 +62,7 @@ class GameScreen extends StatefulWidget {
   final MeldOrientation initialMeldOrientation;
   final GamePersistence persistence;
   final PlayerNameSettingsPersistence playerNameSettings;
+  final void Function(String message)? onPersistenceError;
 
   const GameScreen({
     super.key,
@@ -62,6 +70,7 @@ class GameScreen extends StatefulWidget {
     this.initialMeldOrientation = MeldOrientation.vertical,
     this.persistence = const SharedPreferencesGamePersistence(),
     this.playerNameSettings = const SharedPreferencesPlayerNameSettings(),
+    this.onPersistenceError,
   });
 
   @override
@@ -76,6 +85,10 @@ class _GameScreenState extends State<GameScreen> {
   final GlobalKey discardPileKey = GlobalKey();
   Future<void> _pendingSave = Future<void>.value();
   bool _isReplacingRoute = false;
+  bool _isReplacingGame = false;
+  bool _isConfirmingNewGame = false;
+  bool _isLeaving = false;
+  bool _allowPop = false;
 
   final GlobalKey aiMeldAreaKey = GlobalKey();
   final GlobalKey playerMeldAreaKey = GlobalKey();
@@ -89,6 +102,9 @@ class _GameScreenState extends State<GameScreen> {
   late MeldOrientation meldOrientation;
   int _aiGeneration = 0;
   Timer? _aiTimer;
+  int? _scoreboardPresentedMatch;
+  bool _scoreboardOverlayVisible = false;
+  bool _rejoiningDecisionBusy = false;
 
   @override
   void dispose() {
@@ -109,12 +125,51 @@ class _GameScreenState extends State<GameScreen> {
     );
 
     aiService = AiService(game: widget.game);
-    if (widget.game.currentPlayerIndex != 0) {
+    if (widget.game.phase == GamePhase.matchFinished) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            _isLeaving ||
+            _isReplacingGame ||
+            widget.game.phase != GamePhase.matchFinished) {
+          return;
+        }
+        var resolved = false;
+        setState(() {
+          resolved = gameService.resolveCompletedMatch();
+        });
+        if (resolved &&
+            (widget.game.phase == GamePhase.readyForNextMatch ||
+                widget.game.phase == GamePhase.gameFinished)) {
+          _showScoreboard(automatic: true);
+        }
+      });
+    } else if (widget.game.phase == GamePhase.readyForNextMatch ||
+        widget.game.phase == GamePhase.gameFinished) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _showScoreboard());
+    }
+    if (widget.game.phase == GamePhase.playing &&
+        widget.game.currentPlayerIndex != 0) {
       _playAiTurn();
     }
   }
 
+  void _showScoreboard({bool automatic = false}) {
+    if (!mounted || _isLeaving || _isReplacingGame) return;
+    if (automatic && _scoreboardPresentedMatch == widget.game.matchNumber) return;
+    if (automatic || widget.game.phase == GamePhase.matchFinished) {
+      _scoreboardPresentedMatch = widget.game.matchNumber;
+    }
+    setState(() => _scoreboardOverlayVisible = true);
+  }
+
+  void _closeScoreboard() {
+    if (mounted && !_isLeaving && !_isReplacingGame) {
+      setState(() => _scoreboardOverlayVisible = false);
+    }
+  }
+
   void _toggleMeldOrientation() {
+    if (_isLeaving || _isReplacingGame) return;
     setState(() {
       meldOrientation = meldOrientation == MeldOrientation.vertical
           ? MeldOrientation.horizontal
@@ -127,15 +182,29 @@ class _GameScreenState extends State<GameScreen> {
     });
   }
 
-  void _persistGame() {
+  Future<bool> _persistGame({bool allowWhileLeaving = false}) {
+    if (_isReplacingGame || (_isLeaving && !allowWhileLeaving)) {
+      return Future<bool>.value(false);
+    }
     final snapshot = widget.game.deepCopy();
-    _pendingSave = _pendingSave.then((_) async {
+    final save = _pendingSave.then((_) async {
       try {
         await widget.persistence.saveGame(snapshot);
+        return true;
       } catch (error, stackTrace) {
-        debugPrint('Failed to save game: $error\n$stackTrace');
+        final message = _logSaveStackTraces
+            ? 'Failed to save game: $error\n$stackTrace'
+            : 'Failed to save game: $error';
+        if (widget.onPersistenceError case final onError?) {
+          onError(message);
+        } else {
+          debugPrint(message);
+        }
+        return false;
       }
     });
+    _pendingSave = save.then((_) {});
+    return save;
   }
 
   void _sortByRank() {
@@ -147,6 +216,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _sortHandPreservingSelection(void Function() sortHand) {
+    if (_isLeaving || _isReplacingGame) return;
     final selectedCardIds = selectedCardIndexes
         .where(
           (index) =>
@@ -167,21 +237,334 @@ class _GameScreenState extends State<GameScreen> {
     });
   }
 
+  Future<void> _returnToMenuAfterMatch() async {
+    await _leaveToMenu();
+  }
+
+  Future<void> _leaveToMenu() async {
+    if (_isLeaving || _isReplacingGame) return;
+    _isLeaving = true;
+    _aiGeneration++;
+    _aiTimer?.cancel();
+    _aiTimer = null;
+    final navigator = Navigator.of(context);
+    if (mounted) setState(() {});
+    final saved = await _persistGame(allowWhileLeaving: true);
+    if (!saved) {
+      _isLeaving = false;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo guardar la partida.')),
+        );
+        setState(() {});
+        if (widget.game.phase == GamePhase.playing &&
+            widget.game.currentPlayerIndex != 0) {
+          _playAiTurn();
+        }
+      }
+      return;
+    }
+    if (!mounted) return;
+    _allowPop = true;
+    navigator.pop();
+  }
+
+  void _continueFromScoreboard() {
+    if (_isLeaving || _isReplacingGame || _rejoiningDecisionBusy) return;
+    _aiGeneration++;
+    _aiTimer?.cancel();
+    setState(() {
+      if (widget.game.phase == GamePhase.matchFinished) {
+        gameService.resolveCompletedMatch();
+      }
+      if (widget.game.phase == GamePhase.readyForNextMatch) {
+        gameService.startNextMatch();
+      }
+      _scoreboardOverlayVisible = widget.game.phase == GamePhase.gameFinished;
+    });
+    if (widget.game.phase == GamePhase.playing &&
+        widget.game.currentPlayerIndex != 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _playAiTurn());
+    }
+  }
+
+  Widget _buildScoreboardOverlay() => Positioned.fill(
+        child: ColoredBox(
+          color: Colors.black54,
+          child: Center(
+            child: Card(
+              margin: const EdgeInsets.all(12),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 620, maxHeight: 560),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.game.phase == GamePhase.gameFinished
+                            ? '¡Partida terminada!'
+                            : (widget.game.phase == GamePhase.matchFinished ||
+                                widget.game.phase == GamePhase.readyForNextMatch)
+                                ? '¡Ronda terminada!'
+                                : 'Puntuaciones',
+                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 8),
+                      if ((widget.game.phase == GamePhase.matchFinished ||
+                              widget.game.phase == GamePhase.readyForNextMatch) &&
+                          widget.game.matchHistory.isNotEmpty)
+                        Text(
+                          widget.game.matchHistory.last.closingPlayerIndex == 0
+                              ? '¡Has cerrado la ronda!'
+                              : '${widget.game.players[widget.game.matchHistory.last.closingPlayerIndex].name} ha cerrado la ronda.',
+                          textAlign: TextAlign.center,
+                        ),
+                      if ((widget.game.phase == GamePhase.matchFinished ||
+                              widget.game.phase == GamePhase.readyForNextMatch) &&
+                          widget.game.matchHistory.isNotEmpty)
+                        const SizedBox(height: 8),
+                      Flexible(child: ScoreboardPanel(game: widget.game, showTitle: false)),
+                      const SizedBox(height: 8),
+                      if (widget.game.phase == GamePhase.matchFinished ||
+                          widget.game.phase == GamePhase.readyForNextMatch)
+                        ElevatedButton(
+                          key: const ValueKey('scoreboard-next-match-button'),
+                          onPressed: _continueFromScoreboard,
+                          child: const Text('Siguiente ronda'),
+                        )
+                      else if (widget.game.phase == GamePhase.gameFinished)
+                        TextButton(
+                          key: const ValueKey('scoreboard-finished-menu-button'),
+                          onPressed: _returnToMenuAfterMatch,
+                          child: const Text('Volver al menú'),
+                        )
+                      else
+                        TextButton(
+                          key: const ValueKey('scoreboard-close-button'),
+                          onPressed: _closeScoreboard,
+                          child: const Text('Cerrar'),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  /* Widget _removedReadyForNextMatchOverlay() => Positioned.fill(
+        child: ColoredBox(
+          color: Colors.black54,
+          child: Center(
+            child: Card(
+              margin: const EdgeInsets.all(24),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('¡Ronda terminada!',
+                        style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 12),
+                    const Text('Todo listo para comenzar la siguiente ronda.',
+                        textAlign: TextAlign.center),
+                    const SizedBox(height: 20),
+                    ElevatedButton(
+                      key: const ValueKey('next-match-button'),
+                      onPressed: _startNextMatch,
+                      child: const Text('Siguiente ronda'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ); */
+
+  /* Widget _removedGameFinishedOverlay() => Positioned.fill(
+        child: ColoredBox(
+          color: Colors.black54,
+          child: Center(
+            child: Card(
+              margin: const EdgeInsets.all(24),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('¡Partida terminada!',
+                        style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 12),
+                    Text(widget.game.winnerIndex != null &&
+                            widget.game.winnerIndex! < widget.game.players.length
+                        ? 'Ganador: ${widget.game.players[widget.game.winnerIndex!].name}'
+                        : 'Partida terminada sin ganador.'),
+                    const SizedBox(height: 20),
+                    ElevatedButton(
+                      key: const ValueKey('finished-scoreboard-button'),
+                    onPressed: () => _showScoreboard(),
+                      child: const Text('Ver puntuaciones'),
+                    ),
+                    TextButton(
+                      key: const ValueKey('finished-menu-button'),
+                      onPressed: _returnToMenuAfterMatch,
+                      child: const Text('Volver al menú'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ); */
+
+  /* Widget _buildMatchFinishedOverlay() {
+    final result = widget.game.matchHistory.isEmpty
+        ? null
+        : widget.game.matchHistory.last;
+    final closingPlayer = result == null
+        ? widget.game.currentPlayer
+        : widget.game.players[result.closingPlayerIndex];
+    final humanClosed = result?.closingPlayerIndex == 0;
+
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black54,
+        child: Center(
+          child: Card(
+            margin: const EdgeInsets.all(24),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    '¡Ronda terminada!',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    humanClosed
+                        ? '¡Has cerrado la ronda!'
+                        : '${closingPlayer.name} ha cerrado la ronda.',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 20),
+                  ElevatedButton(
+                    key: const ValueKey('match-finished-continue-button'),
+                    onPressed: _resolveCompletedMatch,
+                    child: const Text('Continuar'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  } */
+
+  void _resolveHumanRejoining(bool accept) {
+    if (_isLeaving ||
+        _isReplacingGame ||
+        _rejoiningDecisionBusy ||
+        widget.game.phase != GamePhase.awaitingRejoinDecision) {
+      return;
+    }
+    setState(() {
+      _rejoiningDecisionBusy = true;
+      final resolved = gameService.resolveHumanRejoining(accept);
+      if (resolved && widget.game.phase == GamePhase.readyForNextMatch) {
+        gameService.startNextMatch();
+      }
+      _scoreboardOverlayVisible = widget.game.phase == GamePhase.gameFinished;
+      // The model transition is synchronous. Keep the guard active while it
+      // runs, then make a later rejoining phase interactive again.
+      _rejoiningDecisionBusy = false;
+    });
+    if (widget.game.phase == GamePhase.playing &&
+        widget.game.currentPlayerIndex != 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _playAiTurn());
+    }
+  }
+
+  Widget _buildHumanRejoiningOverlay() {
+    final player = widget.game.players.first;
+    final adjustedScore = widget.game.humanRejoiningScore;
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black54,
+        child: Center(
+          child: Card(
+            margin: const EdgeInsets.all(24),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    '¿Quieres reengancharte?',
+                    key: ValueKey('human-rejoining-title'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Has superado los 150 puntos. Puedes reengancharte con la puntuación del jugador que tenga más puntos entre los que siguen dentro del límite.',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  Text('Tu puntuación actual: ${player.accumulatedPoints} puntos'),
+                  Text('Puntuación al reengancharte: ${adjustedScore ?? '—'} puntos'),
+                  const SizedBox(height: 20),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      ElevatedButton(
+                        key: const ValueKey('accept-human-rejoining'),
+                        onPressed: _rejoiningDecisionBusy ? null : () => _resolveHumanRejoining(true),
+                        child: const Text('Reengancharme'),
+                      ),
+                      const SizedBox(width: 12),
+                      OutlinedButton(
+                        key: const ValueKey('decline-human-rejoining'),
+                        onPressed: _rejoiningDecisionBusy ? null : () => _resolveHumanRejoining(false),
+                        child: const Text('No reengancharme'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _newGame() async {
-    _isReplacingRoute = true;
+    if (_isLeaving || _isReplacingGame) return;
+    setState(() => _isReplacingGame = true);
+    _aiGeneration++;
+    _aiTimer?.cancel();
+    _aiTimer = null;
     try {
       await _pendingSave;
+      if (!mounted) return;
       final names = await widget.playerNameSettings.load();
+      if (!mounted) return;
       final newGame = GameFactory.createDealerSelectionGame(
         playerCount: widget.game.players.length,
         names: names,
       );
       await widget.persistence.saveGame(newGame);
-      if (!mounted) {
-        _isReplacingRoute = false;
-        return;
-      }
+      if (!mounted) return;
 
+      _isReplacingRoute = true;
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
@@ -189,12 +572,66 @@ class _GameScreenState extends State<GameScreen> {
             game: newGame,
             persistence: widget.persistence,
             initialMeldOrientation: meldOrientation,
+            playerNameSettings: widget.playerNameSettings,
           ),
         ),
       );
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _isReplacingGame = false;
       _isReplacingRoute = false;
-      rethrow;
+      final message = _logSaveStackTraces
+          ? 'Failed to replace game: $error\n$stackTrace'
+          : 'Failed to replace game: $error';
+      if (widget.onPersistenceError case final onError?) {
+        onError(message);
+      } else {
+        debugPrint(message);
+      }
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No se pudo iniciar una nueva partida.')),
+        );
+        if (widget.game.phase == GamePhase.playing &&
+            widget.game.currentPlayerIndex != 0) {
+          _playAiTurn();
+        }
+      }
+    }
+  }
+
+  Future<void> _confirmNewGame() async {
+    if (_isLeaving || _isConfirmingNewGame || _isReplacingGame) return;
+    _isConfirmingNewGame = true;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: true,
+        builder: (context) => AlertDialog(
+          key: const ValueKey('confirm-new-game-dialog'),
+          title: const Text('¿Empezar una nueva partida?'),
+          content: const Text(
+            'Si empiezas una nueva partida, perderás el progreso de la '
+            'partida actual.',
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('cancel-new-game-button'),
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              key: const ValueKey('confirm-new-game-button'),
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Nueva partida'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true || _isLeaving) return;
+      await _newGame();
+    } finally {
+      _isConfirmingNewGame = false;
     }
   }
 
@@ -203,12 +640,19 @@ class _GameScreenState extends State<GameScreen> {
       key: const ValueKey('options-menu'),
       padding: EdgeInsets.zero,
       onSelected: (value) {
-        if (value == 'new_game') _newGame();
+        if (value == 'scoreboard') _showScoreboard();
+        if (value == 'new_game') _confirmNewGame();
         if (value == 'toggle_orientation') _toggleMeldOrientation();
       },
       itemBuilder: (context) => [
         const PopupMenuItem(
+          value: 'scoreboard',
+          key: ValueKey('scoreboard-menu-item'),
+          child: Text('Puntuaciones'),
+        ),
+        const PopupMenuItem(
           value: 'new_game',
+          key: ValueKey('new-game-menu-item'),
           child: Text('Nueva partida'),
         ),
         PopupMenuItem(
@@ -224,6 +668,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _undo() {
+    if (_isLeaving || _isReplacingGame) return;
     if (!gameService.undo()) return;
     _aiGeneration++;
     setState(() {
@@ -236,6 +681,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _cancelOpening() {
+    if (_isLeaving || _isReplacingGame) return;
     if (!gameService.cancelOpening()) return;
     setState(() {
       selectedCardIndexes.clear();
@@ -248,6 +694,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _updateHoveredMeld(Offset position) {
+    if (_isLeaving || _isReplacingGame) return;
     final dropResult = DragDropService.findDropTarget(
       position: position,
       discardPileKey: discardPileKey,
@@ -301,6 +748,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _clearHoveredMeld() {
+    if (_isLeaving || _isReplacingGame) return;
     if (hoveredMeldIndex != null ||
         hoveredMeldBefore != null ||
         newMeldInsertionIndex != null ||
@@ -351,6 +799,28 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
+  void _showMeldAdditionRejection(
+    int meldIndex,
+    List<int> handIndexes, {
+    MeldArrangementStatus? status,
+  }) {
+    if (!widget.game.hasDrawnThisTurn) {
+      _showDrawFirstWarning();
+      return;
+    }
+    if (widget.game.wouldRetrieveJokerBeforeOpening(meldIndex, handIndexes)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Completa primero tu apertura de 51 puntos para recuperar un Joker.',
+          ),
+        ),
+      );
+      return;
+    }
+    _showMeldRejection(status: status);
+  }
+
   bool get _openingIsIncomplete =>
       !widget.game.currentPlayer.hasOpened &&
       widget.game.currentPlayer.openingState == OpeningState.inProgress;
@@ -363,6 +833,12 @@ class _GameScreenState extends State<GameScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if ((widget.game.phase == GamePhase.readyForNextMatch ||
+            widget.game.phase == GamePhase.gameFinished) &&
+        _scoreboardPresentedMatch != widget.game.matchNumber) {
+      WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _showScoreboard(automatic: true));
+    }
     final player = widget.game.players.first;
     final aiPlayer = widget.game.players[1];
 
@@ -396,11 +872,18 @@ class _GameScreenState extends State<GameScreen> {
     }
 
     return PopScope(
+      canPop: _allowPop || _isReplacingRoute,
       onPopInvokedWithResult: (didPop, result) {
-        if (didPop && !_isReplacingRoute) _persistGame();
+        if (didPop || _isReplacingRoute) return;
+        if (_isReplacingGame) return;
+        _leaveToMenu();
       },
-      child: Scaffold(
-        body: SafeArea(
+      child: AbsorbPointer(
+        absorbing: _isLeaving || _isReplacingGame,
+        child: Scaffold(
+        body: Stack(
+          children: [
+          SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
           if (widget.game.players.length == 4) {
@@ -636,7 +1119,10 @@ class _GameScreenState extends State<GameScreen> {
                         selectedCardIndexes.toList(),
                       );
                       if (result == null || !result.isValid) {
-                        _showMeldRejection();
+                        _showMeldAdditionRejection(
+                          meldIndex,
+                          selectedCardIndexes.toList(),
+                        );
                         return;
                       }
 
@@ -657,7 +1143,10 @@ class _GameScreenState extends State<GameScreen> {
                         }
                       }
                       if (alternative == null) {
-                        _showMeldRejection();
+                        _showMeldAdditionRejection(
+                          meldIndex,
+                          selectedCardIndexes.toList(),
+                        );
                         return;
                       }
 
@@ -671,7 +1160,12 @@ class _GameScreenState extends State<GameScreen> {
 
                         if (success) selectedCardIndexes.clear();
                       });
-                      if (!success) _showMeldRejection();
+                      if (!success) {
+                        _showMeldAdditionRejection(
+                          meldIndex,
+                          selectedCardIndexes.toList(),
+                        );
+                      }
                     },
                     onAreaTapped: (position) {
                       if (widget.game.currentPlayerIndex != 0 ||
@@ -734,7 +1228,8 @@ class _GameScreenState extends State<GameScreen> {
                                 availableWidth: handWidth,
 
                                 onCardTapped: (index) {
-                if (widget.game.currentPlayerIndex != 0) {
+                if (_isLeaving || _isReplacingGame ||
+                    widget.game.currentPlayerIndex != 0) {
                   return;
                 }
 
@@ -748,6 +1243,7 @@ class _GameScreenState extends State<GameScreen> {
                                 },
 
                                 onSelectionChanged: (selection) {
+                if (_isLeaving || _isReplacingGame) return;
                 setState(() {
                   selectedCardIndexes
                     ..clear()
@@ -759,12 +1255,14 @@ class _GameScreenState extends State<GameScreen> {
                 _updateHoveredMeld(position);
                                 },
                                 onCardDragStarted: (indexes) {
+                if (_isLeaving || _isReplacingGame) return;
                 _activeDragHandIndexes = indexes;
                                 },
                                 onCardDragEnded: _clearHoveredMeld,
 
                                 onCardDropped: (draggedCards, position) {
-                if (widget.game.currentPlayerIndex != 0) {
+                if (_isLeaving || _isReplacingGame ||
+                    widget.game.currentPlayerIndex != 0) {
                   return;
                 }
                 final handIndexes = <int>[];
@@ -826,7 +1324,7 @@ class _GameScreenState extends State<GameScreen> {
                     handIndexes,
                   );
                   if (result == null || !result.isValid) {
-                    _showMeldRejection();
+                    _showMeldAdditionRejection(meldIndex, handIndexes);
                     return;
                   }
 
@@ -846,7 +1344,7 @@ class _GameScreenState extends State<GameScreen> {
                     }
                   }
                   if (alternative == null) {
-                    _showMeldRejection();
+                    _showMeldAdditionRejection(meldIndex, handIndexes);
                     return;
                   }
 
@@ -859,7 +1357,9 @@ class _GameScreenState extends State<GameScreen> {
                     );
                     if (success) selectedCardIndexes.clear();
                   });
-                  if (!success) _showMeldRejection();
+                  if (!success) {
+                    _showMeldAdditionRejection(meldIndex, handIndexes);
+                  }
                   return;
                 }
                 if (dropResult.type == DropTargetType.meldArea) {
@@ -916,6 +1416,13 @@ class _GameScreenState extends State<GameScreen> {
           },
         ),
         ),
+          if (widget.game.phase == GamePhase.awaitingRejoinDecision)
+            _buildHumanRejoiningOverlay(),
+          if (_scoreboardOverlayVisible)
+            _buildScoreboardOverlay(),
+          ],
+      ),
+      ),
       ),
     );
   }
@@ -1401,7 +1908,10 @@ class _GameScreenState extends State<GameScreen> {
       geometry: geometry,
       availableWidth: availableWidth,
       onCardTapped: (index) {
-        if (widget.game.currentPlayerIndex != 0) return;
+        if (_isLeaving || _isReplacingGame ||
+            widget.game.currentPlayerIndex != 0) {
+          return;
+        }
         setState(() {
           if (!selectedCardIndexes.add(index)) {
             selectedCardIndexes.remove(index);
@@ -1409,13 +1919,17 @@ class _GameScreenState extends State<GameScreen> {
         });
       },
       onSelectionChanged: (selection) {
+        if (_isLeaving || _isReplacingGame) return;
         setState(() {
           selectedCardIndexes
             ..clear()
             ..addAll(selection);
         });
       },
-      onCardDragStarted: (indexes) => _activeDragHandIndexes = indexes,
+      onCardDragStarted: (indexes) {
+        if (_isLeaving || _isReplacingGame) return;
+        _activeDragHandIndexes = indexes;
+      },
       onCardDragUpdated: _updateHoveredMeld,
       onCardDragEnded: _clearHoveredMeld,
       onCardDropped: _handleHumanCardDropped,
@@ -1547,6 +2061,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _handleHumanMeldTap(int meldIndex, Offset position) {
+    if (_isLeaving || _isReplacingGame) return;
     if (widget.game.currentPlayerIndex != 0 || selectedCardIndexes.isEmpty) {
       return;
     }
@@ -1559,7 +2074,10 @@ class _GameScreenState extends State<GameScreen> {
       selectedCardIndexes.toList(),
     );
     if (result == null || !result.isValid) {
-      _showMeldRejection();
+      _showMeldAdditionRejection(
+        meldIndex,
+        selectedCardIndexes.toList(),
+      );
       return;
     }
     MeldAdditionAlternative? alternative;
@@ -1576,7 +2094,10 @@ class _GameScreenState extends State<GameScreen> {
       }
     }
     if (alternative == null) {
-      _showMeldRejection();
+      _showMeldAdditionRejection(
+        meldIndex,
+        selectedCardIndexes.toList(),
+      );
       return;
     }
     var success = false;
@@ -1588,10 +2109,16 @@ class _GameScreenState extends State<GameScreen> {
       );
       if (success) selectedCardIndexes.clear();
     });
-    if (!success) _showMeldRejection();
+    if (!success) {
+      _showMeldAdditionRejection(
+        meldIndex,
+        selectedCardIndexes.toList(),
+      );
+    }
   }
 
   void _handleHumanAreaTap(Offset position) {
+    if (_isLeaving || _isReplacingGame) return;
     if (widget.game.currentPlayerIndex != 0 || selectedCardIndexes.isEmpty) {
       return;
     }
@@ -1613,6 +2140,7 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _handleHumanCardDropped(List<CardModel> draggedCards, Offset position) {
+    if (_isLeaving || _isReplacingGame) return;
     if (widget.game.currentPlayerIndex != 0) return;
     final handIndexes = <int>[];
     for (final card in draggedCards) {
@@ -1658,7 +2186,7 @@ class _GameScreenState extends State<GameScreen> {
       }
       final resolution = gameService.resolveAddCardsToMeld(meldIndex, handIndexes);
       if (resolution == null || !resolution.isValid) {
-        _showMeldRejection();
+        _showMeldAdditionRejection(meldIndex, handIndexes);
         return;
       }
       MeldAdditionAlternative? alternative;
@@ -1675,7 +2203,7 @@ class _GameScreenState extends State<GameScreen> {
         }
       }
       if (alternative == null) {
-        _showMeldRejection();
+        _showMeldAdditionRejection(meldIndex, handIndexes);
         return;
       }
       var success = false;
@@ -1683,7 +2211,7 @@ class _GameScreenState extends State<GameScreen> {
         success = gameService.applyMeldAddition(meldIndex, handIndexes, alternative!);
         if (success) selectedCardIndexes.clear();
       });
-      if (!success) _showMeldRejection();
+      if (!success) _showMeldAdditionRejection(meldIndex, handIndexes);
       return;
     }
     if (result.type == DropTargetType.meldArea) {
@@ -1744,6 +2272,7 @@ class _GameScreenState extends State<GameScreen> {
       onTap: widget.game.currentPlayerIndex != 0
           ? null
           : () {
+              if (_isLeaving || _isReplacingGame) return;
               if (!widget.game.canDraw()) {
                 if (_openingIsIncomplete) {
                   _showOpeningWarning(incompleteOpening: true);
@@ -1784,6 +2313,7 @@ class _GameScreenState extends State<GameScreen> {
     return GestureDetector(
       key: discardPileKey,
       onTap: () {
+        if (_isLeaving || _isReplacingGame) return;
         final player = widget.game.players.first;
 
         setState(() {
@@ -1850,14 +2380,22 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _playAiTurn() {
-    if (widget.game.currentPlayerIndex == 0) return;
+    if (_isLeaving ||
+        _isReplacingGame ||
+        widget.game.phase != GamePhase.playing ||
+        widget.game.currentPlayerIndex == 0) {
+      return;
+    }
     final generation = _aiGeneration;
     final expectedPlayerIndex = widget.game.currentPlayerIndex;
     _aiTimer?.cancel();
     _aiTimer = Timer(const Duration(seconds: 1), () {
       _aiTimer = null;
       if (!mounted ||
+          _isLeaving ||
+          _isReplacingGame ||
           generation != _aiGeneration ||
+          widget.game.phase != GamePhase.playing ||
           widget.game.currentPlayerIndex != expectedPlayerIndex ||
           widget.game.currentPlayerIndex == 0) {
         return;
@@ -1867,7 +2405,8 @@ class _GameScreenState extends State<GameScreen> {
         aiService.playTurn();
       });
       _persistGame();
-      if (widget.game.currentPlayerIndex != 0) {
+      if (widget.game.phase == GamePhase.playing &&
+          widget.game.currentPlayerIndex != 0) {
         _playAiTurn();
       }
     });

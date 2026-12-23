@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import '../models/game.dart';
+import '../models/game_state.dart';
 
 class AiService {
   final Game game;
@@ -8,6 +9,7 @@ class AiService {
   AiService({required this.game});
 
   void playTurn() {
+    if (game.phase != GamePhase.playing) return;
     game.drawCard();
 
     if (game.currentPlayer.hand.isEmpty) {

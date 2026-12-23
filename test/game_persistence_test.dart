@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:rabino_frances/models/card.dart';
 import 'package:rabino_frances/models/deck.dart';
 import 'package:rabino_frances/models/game.dart';
@@ -13,7 +14,24 @@ import 'package:rabino_frances/services/game_persistence.dart';
 import 'package:rabino_frances/services/game_factory.dart';
 import 'package:rabino_frances/services/game_service.dart';
 
+class _FalseWriteStore extends InMemorySharedPreferencesStore {
+  _FalseWriteStore() : super.empty();
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async => false;
+}
+
 void main() {
+  test('saveGame reports a false SharedPreferences write result', () async {
+    SharedPreferencesStorePlatform.instance = _FalseWriteStore();
+    final game = Game(deck: Deck(), players: [Player('You'), Player('AI')]);
+
+    await expectLater(
+      const SharedPreferencesGamePersistence().saveGame(game),
+      throwsA(isA<StateError>()),
+    );
+  });
+
   test('legacy schema-v1 cards reconstruct physical deck identity', () async {
     SharedPreferences.setMockInitialValues({
       'unfinished_game_v1': jsonEncode({
@@ -116,6 +134,64 @@ void main() {
     expect(restored.rejoiningHistory.single.adjustedScore, 42);
   });
 
+  test('restored participation flags are used for turn rotation', () async {
+    SharedPreferences.setMockInitialValues({});
+    final game = Game(
+      deck: Deck(),
+      players: [Player('You'), Player('Out'), Player('AI')],
+    )
+      ..currentPlayerIndex = 0
+      ..hasDrawnThisTurn = true;
+    game.players[1].isParticipating = false;
+
+    const persistence = SharedPreferencesGamePersistence();
+    await persistence.saveGame(game);
+    final restored = await persistence.loadGame();
+
+    expect(restored, isNotNull);
+    expect(restored!.players.map((player) => player.isParticipating),
+        [true, false, true]);
+    expect(restored.endTurn(), isTrue);
+    expect(restored.currentPlayerIndex, 2);
+    expect(restored.turnId, 1);
+  });
+
+  test('completed match remains completed after save and load', () async {
+    SharedPreferences.setMockInitialValues({});
+    final game = Game(
+      deck: Deck(),
+      players: [Player('You'), Player('Evaristo')],
+    )
+      ..matchNumber = 4
+      ..dealerIndex = 1
+      ..startingPlayerIndex = 0
+      ..hasDrawnThisTurn = true;
+    game.currentPlayer
+      ..hasOpened = true
+      ..openingState = OpeningState.completed
+      ..hand.addAll(const [
+        CardModel(id: 700, rank: 4, suit: SpanishSuit.bastos),
+        CardModel(id: 701, rank: 5, suit: SpanishSuit.bastos),
+        CardModel(id: 702, rank: 6, suit: SpanishSuit.bastos),
+      ]);
+
+    expect(game.createMeld([0, 1, 2]), isTrue);
+    final persistence = const SharedPreferencesGamePersistence();
+    await persistence.saveGame(game);
+    final restored = await persistence.loadGame();
+
+    expect(restored, isNotNull);
+    expect(restored!.phase, GamePhase.readyForNextMatch);
+    expect(restored.matchNumber, 4);
+    expect(restored.dealerIndex, 1);
+    expect(restored.startingPlayerIndex, 0);
+    expect(restored.matchHistory, hasLength(1));
+    expect(restored.matchHistory.single.closingPlayerIndex, 0);
+    expect(restored.matchHistory.single.penaltyPoints, {0: 0, 1: 0});
+    expect(restored.matchHistory.single.accumulatedPoints, {0: 0, 1: 0});
+    expect(restored.createMeld([0, 1, 2]), isFalse);
+  });
+
   test('current persistence preserves explicit red and blue deck identity', () async {
     SharedPreferences.setMockInitialValues({});
     final game = Game(deck: Deck()..cards.clear(), players: [Player('You'), Player('Evaristo')]);
@@ -132,6 +208,51 @@ void main() {
       CardDeck.red,
       CardDeck.blue,
     ]);
+  });
+
+  test('legacy matchFinished save resolves once without rescoring', () async {
+    SharedPreferences.setMockInitialValues({});
+    final game = Game(
+      deck: Deck(),
+      players: [Player('You'), Player('Evaristo')],
+    )
+      ..phase = GamePhase.matchFinished
+      ..matchNumber = 3
+      ..dealerIndex = 0
+      ..startingPlayerIndex = 1;
+    game.matchHistory.add(MatchResult(
+      matchNumber: 3,
+      dealerIndex: 0,
+      startingPlayerIndex: 1,
+      closingPlayerIndex: 0,
+      penaltyPoints: const {0: 0, 1: 20},
+      accumulatedPoints: const {0: 0, 1: 20},
+    ));
+    game.players[0].accumulatedPoints = 0;
+    game.players[1].accumulatedPoints = 20;
+    game.rejoiningHistory.add(const RejoiningEvent(
+      eventId: 7,
+      playerIndex: 1,
+      matchNumber: 3,
+      closingPlayerIndex: 0,
+      adjustedScore: 20,
+    ));
+
+    const persistence = SharedPreferencesGamePersistence();
+    await persistence.saveGame(game);
+    final restored = await persistence.loadGame();
+    expect(restored, isNotNull);
+    expect(restored!.phase, GamePhase.matchFinished);
+    expect(restored.players.map((player) => player.accumulatedPoints), [0, 20]);
+    expect(restored.rejoiningHistory, hasLength(1));
+    expect(restored.resolveCompletedMatch(), isTrue);
+    expect(restored.phase, GamePhase.readyForNextMatch);
+    expect(restored.matchHistory, hasLength(1));
+    expect(restored.players.map((player) => player.accumulatedPoints), [0, 20]);
+    expect(restored.rejoiningHistory, hasLength(1));
+    expect(restored.matchNumber, 3);
+    expect(restored.resolveCompletedMatch(), isFalse);
+    expect(restored.matchHistory, hasLength(1));
   });
 
   test('persistence preserves an incomplete stock opening for cancellation', () async {
