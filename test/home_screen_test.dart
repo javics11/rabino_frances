@@ -30,6 +30,44 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets(
+    'difficulty selector defaults to Fácil and disables future options',
+    (tester) async {
+      await pumpHome(tester);
+
+      final selectorFinder = find.byKey(const ValueKey('difficulty-selector'));
+      expect(selectorFinder, findsOneWidget);
+      final selector = tester.widget<SegmentedButton<GameDifficulty>>(
+        selectorFinder,
+      );
+      expect(selector.selected, {GameDifficulty.easy});
+      expect(find.text('Fácil'), findsOneWidget);
+      expect(find.text('Normal'), findsOneWidget);
+      expect(find.text('Maestro'), findsOneWidget);
+      expect(selector.segments.map((segment) => segment.value), [
+        GameDifficulty.easy,
+        GameDifficulty.normal,
+        GameDifficulty.master,
+      ]);
+      expect(
+        selector.segments.map((segment) => segment.enabled),
+        [true, false, false],
+      );
+
+      await tester.tap(find.text('Normal'));
+      await tester.pump();
+      await tester.tap(find.text('Maestro'));
+      await tester.pump();
+
+      expect(
+        tester
+            .widget<SegmentedButton<GameDifficulty>>(selectorFinder)
+            .selected,
+        {GameDifficulty.easy},
+      );
+    },
+  );
+
   Future<void> pumpUntilLoadStarts(
     WidgetTester tester,
     _ControlledGamePersistence persistence,
@@ -70,11 +108,26 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
+    expect(
+      tester
+          .widget<SegmentedButton<GameDifficulty>>(
+            find.byKey(const ValueKey('difficulty-selector')),
+          )
+          .selected,
+      {GameDifficulty.easy},
+    );
     await tester.tap(find.byKey(const ValueKey('new-game-button')));
     await tester.pumpAndSettle();
 
     expect(find.text('¿Empezar una nueva partida?'), findsNothing);
     expect(find.byType(DealerSelectionScreen), findsOneWidget);
+    expect(
+      tester
+          .widget<DealerSelectionScreen>(find.byType(DealerSelectionScreen))
+          .game
+          .players,
+      hasLength(2),
+    );
     expect(persistence.saveCalls, 1);
   });
 
@@ -116,6 +169,14 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<SegmentedButton<GameDifficulty>>(
+            find.byKey(const ValueKey('difficulty-selector')),
+          )
+          .selected,
+      {GameDifficulty.easy},
+    );
     await tester.tap(find.byKey(const ValueKey('new-game-button')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Cancelar'));
@@ -126,6 +187,14 @@ void main() {
     expect(persistence.saveCalls, 0);
     expect((await persistence.loadGame())!.phase, oldGame.phase);
     expect(find.byKey(const ValueKey('continue-game-button')), findsOneWidget);
+    expect(
+      tester
+          .widget<SegmentedButton<GameDifficulty>>(
+            find.byKey(const ValueKey('difficulty-selector')),
+          )
+          .selected,
+      {GameDifficulty.easy},
+    );
     await tester.tap(find.byKey(const ValueKey('continue-game-button')));
     await tester.pumpAndSettle();
     expect(find.byType(GameScreen), findsOneWidget);

@@ -8,6 +8,8 @@ import 'game_screen.dart';
 import 'dealer_selection_screen.dart';
 import 'settings_screen.dart';
 
+enum GameDifficulty { easy, normal, master }
+
 class HomeScreen extends StatefulWidget {
   final GamePersistence persistence;
   final PlayerNameSettingsPersistence playerNameSettings;
@@ -24,6 +26,7 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   static const supportedPlayerCounts = [2, 3, 4];
   int selectedPlayerCount = 2;
+  GameDifficulty selectedDifficulty = GameDifficulty.easy;
   bool? hasSavedGame;
   bool _homeActionInProgress = false;
 
@@ -157,6 +160,41 @@ class _HomeScreenState extends State<HomeScreen> {
                           ? _continueGame
                           : null,
                       child: const Text('Continuar partida'),
+                    ),
+                    const SizedBox(height: 24),
+                    Text(
+                      'Dificultad',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    SegmentedButton<GameDifficulty>(
+                      key: const ValueKey('difficulty-selector'),
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(
+                          value: GameDifficulty.easy,
+                          label: Text('Fácil'),
+                        ),
+                        ButtonSegment(
+                          value: GameDifficulty.normal,
+                          label: Text('Normal'),
+                          enabled: false,
+                        ),
+                        ButtonSegment(
+                          value: GameDifficulty.master,
+                          label: Text('Maestro'),
+                          enabled: false,
+                        ),
+                      ],
+                      selected: {selectedDifficulty},
+                      onSelectionChanged: (selection) {
+                        if (selection.contains(GameDifficulty.easy)) {
+                          setState(() {
+                            selectedDifficulty = GameDifficulty.easy;
+                          });
+                        }
+                      },
                     ),
                     const SizedBox(height: 24),
                     DropdownButtonFormField<int>(
