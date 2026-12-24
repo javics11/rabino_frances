@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 
 import '../models/game.dart';
@@ -89,6 +90,7 @@ class _GameScreenState extends State<GameScreen> {
   bool _isConfirmingNewGame = false;
   bool _isLeaving = false;
   bool _allowPop = false;
+  bool _showOpponentCards = false;
 
   final GlobalKey aiMeldAreaKey = GlobalKey();
   final GlobalKey playerMeldAreaKey = GlobalKey();
@@ -643,6 +645,9 @@ class _GameScreenState extends State<GameScreen> {
         if (value == 'scoreboard') _showScoreboard();
         if (value == 'new_game') _confirmNewGame();
         if (value == 'toggle_orientation') _toggleMeldOrientation();
+        if (value == 'toggle_opponent_cards' && kDebugMode) {
+          setState(() => _showOpponentCards = !_showOpponentCards);
+        }
       },
       itemBuilder: (context) => [
         const PopupMenuItem(
@@ -663,8 +668,88 @@ class _GameScreenState extends State<GameScreen> {
                 : 'Vertical',
           ),
         ),
+        if (kDebugMode)
+          PopupMenuItem(
+            value: 'toggle_opponent_cards',
+            key: const ValueKey('toggle-opponent-cards-menu-item'),
+            child: Text(
+              _showOpponentCards
+                  ? 'Ocultar cartas de los contrincantes'
+                  : 'Mostrar cartas de los contrincantes',
+            ),
+          ),
       ],
     );
+  }
+
+  Widget _buildDebugOpponentHand(Player player, Rect region, String seat) {
+    if (!kDebugMode || !_showOpponentCards || player.hand.isEmpty) {
+      return Positioned.fromRect(
+        rect: region,
+        child: const SizedBox.shrink(),
+      );
+    }
+    final displayCards = _debugOpponentDisplayOrder(player.hand);
+    final geometry = CardGeometry.fromWidth(
+      (region.height / CardGeometry.cardAspectRatio)
+          .clamp(1.0, 28.0)
+          .toDouble(),
+      allowBelowMinimum: true,
+    );
+    final handWidth = HandLayout.fittedWidth(
+      player.hand.length,
+      geometry,
+      region.width,
+    );
+    final step = HandLayout.fittedSpacing(
+      player.hand.length,
+      geometry,
+      region.width,
+    );
+    final left = ((region.width - handWidth) / 2)
+        .clamp(0.0, double.infinity)
+        .toDouble();
+    return Positioned.fromRect(
+      rect: region,
+      child: IgnorePointer(
+        child: Stack(
+          clipBehavior: Clip.hardEdge,
+          children: [
+            for (var index = 0; index < displayCards.length; index++)
+              Positioned(
+                left: left + index * step,
+                top: 0,
+                child: CardWidget(
+                  key: ValueKey('debug-opponent-card-$seat-${displayCards[index].id}'),
+                  card: displayCards[index],
+                  selected: false,
+                  geometry: geometry,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<CardModel> _debugOpponentDisplayOrder(List<CardModel> hand) {
+    final displayCards = List<CardModel>.of(hand);
+    int rankOrder(CardModel card) {
+      if (card.isJoker) return 14;
+      if (card.rank == 1) return 0;
+      return card.rank ?? 0;
+    }
+
+    displayCards.sort((first, second) {
+      var result = rankOrder(second).compareTo(rankOrder(first));
+      if (result != 0) return result;
+      result = (first.suit?.index ?? -1).compareTo(second.suit?.index ?? -1);
+      if (result != 0) return result;
+      result = first.deck.index.compareTo(second.deck.index);
+      if (result != 0) return result;
+      return first.id.compareTo(second.id);
+    });
+    return displayCards;
   }
 
   void _undo() {
@@ -972,14 +1057,18 @@ class _GameScreenState extends State<GameScreen> {
                       );
                       final showTitle = fittedHandWidth / 2 + 158 <=
                           handConstraints.maxWidth / 2;
-                      final opponentHand = PlayerHandWidget(
-                        key: const ValueKey('opponent-hand-group'),
-                        hand: aiPlayer.hand,
-                        selectedIndexes: const {},
-                        showFront: false,
-                        geometry: opponentGeometry,
-                        compactVertical: true,
-                        availableWidth: opponentSafeWidth,
+                      final opponentHand = IgnorePointer(
+                        child: PlayerHandWidget(
+                          key: const ValueKey('opponent-hand-group'),
+                          hand: kDebugMode && _showOpponentCards
+                              ? _debugOpponentDisplayOrder(aiPlayer.hand)
+                              : aiPlayer.hand,
+                          selectedIndexes: const {},
+                          showFront: kDebugMode && _showOpponentCards,
+                          geometry: opponentGeometry,
+                          compactVertical: true,
+                          availableWidth: opponentSafeWidth,
+                        ),
                       );
                       return SizedBox(
                         key: const ValueKey('opponent-hand-band'),
@@ -1552,6 +1641,16 @@ class _GameScreenState extends State<GameScreen> {
             cardCount: right.hand.length,
           ),
         ),
+        _buildDebugOpponentHand(
+          top,
+          board.statusRegionFor(PlayerSeat.top)!,
+          'top',
+        ),
+        _buildDebugOpponentHand(
+          right,
+          board.statusRegionFor(PlayerSeat.right)!,
+          'right',
+        ),
         Positioned(
           right: 4,
           top: 4,
@@ -1808,6 +1907,21 @@ class _GameScreenState extends State<GameScreen> {
               playerName: left.name,
               cardCount: left.hand.length,
             ),
+          ),
+          _buildDebugOpponentHand(
+            top,
+            board.statusRegionFor(PlayerSeat.top)!,
+            'top',
+          ),
+          _buildDebugOpponentHand(
+            right,
+            board.statusRegionFor(PlayerSeat.right)!,
+            'right',
+          ),
+          _buildDebugOpponentHand(
+            left,
+            board.statusRegionFor(PlayerSeat.left)!,
+            'left',
           ),
           Positioned(
             right: 4,

@@ -1,15 +1,19 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:rabino_frances/models/card.dart';
 import 'package:rabino_frances/models/deck.dart';
 import 'package:rabino_frances/models/game.dart';
+import 'package:rabino_frances/models/game_state.dart';
 import 'package:rabino_frances/models/meld.dart';
 import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/screens/game_screen.dart';
 import 'package:rabino_frances/services/game_factory.dart';
 import 'package:rabino_frances/services/game_service.dart';
+import 'package:rabino_frances/services/game_persistence.dart';
+import 'package:rabino_frances/presentation/player_seat.dart';
 import 'package:rabino_frances/widgets/card_back_widget.dart';
 import 'package:rabino_frances/widgets/card_widget.dart';
 import 'package:rabino_frances/widgets/compact_ai_status.dart';
@@ -22,6 +26,52 @@ CardModel _card(int id, int rank) => CardModel(
       rank: rank,
       suit: SpanishSuit.bastos,
     );
+
+List<CardModel> _visualSortFixture(int idOffset) {
+  CardModel natural(int id, int rank, SpanishSuit suit, CardDeck deck) =>
+      CardModel(id: idOffset + id, rank: rank, suit: suit, deck: deck);
+  CardModel joker(int id, CardDeck deck) =>
+      CardModel(id: idOffset + id, isJoker: true, deck: deck);
+
+  return [
+    natural(15, 1, SpanishSuit.oros, CardDeck.red),
+    natural(2, 13, SpanishSuit.copas, CardDeck.red),
+    natural(11, 5, SpanishSuit.espadas, CardDeck.blue),
+    joker(1, CardDeck.blue),
+    natural(6, 10, SpanishSuit.bastos, CardDeck.red),
+    natural(3, 13, SpanishSuit.bastos, CardDeck.blue),
+    natural(9, 7, SpanishSuit.oros, CardDeck.red),
+    natural(4, 12, SpanishSuit.espadas, CardDeck.blue),
+    natural(14, 2, SpanishSuit.copas, CardDeck.red),
+    joker(0, CardDeck.red),
+    natural(8, 8, SpanishSuit.copas, CardDeck.blue),
+    natural(5, 11, SpanishSuit.oros, CardDeck.red),
+    natural(13, 3, SpanishSuit.bastos, CardDeck.blue),
+    natural(7, 9, SpanishSuit.espadas, CardDeck.red),
+    natural(10, 6, SpanishSuit.copas, CardDeck.blue),
+    natural(12, 4, SpanishSuit.oros, CardDeck.red),
+  ];
+}
+
+List<int> _expectedOpponentVisualIds(List<CardModel> hand) {
+  int rankOrder(CardModel card) {
+    if (card.isJoker) return 14;
+    if (card.rank == 1) return 0;
+    return card.rank ?? 0;
+  }
+
+  final sorted = List<CardModel>.of(hand)
+    ..sort((first, second) {
+      var result = rankOrder(second).compareTo(rankOrder(first));
+      if (result != 0) return result;
+      result = (first.suit?.index ?? -1).compareTo(second.suit?.index ?? -1);
+      if (result != 0) return result;
+      result = first.deck.index.compareTo(second.deck.index);
+      if (result != 0) return result;
+      return first.id.compareTo(second.id);
+    });
+  return sorted.map((card) => card.id).toList();
+}
 
 Game _threePlayerGame({int humanCardCount = 1, bool includeMelds = true}) {
   final players = [Player('Javier'), Player('Esperanza'), Player('Evaristo')];
@@ -109,6 +159,450 @@ Future<void> _pumpFourPlayerBoard(
 }
 
 void main() {
+  testWidgets('debug opponent-card toggle covers two, three, and four players', (
+    tester,
+  ) async {
+    Game gameWithPlayers(int playerCount) {
+      final game = Game(
+        deck: Deck(),
+        players: List.generate(playerCount, (index) => Player('Player $index')),
+      );
+      for (var playerIndex = 0; playerIndex < playerCount; playerIndex++) {
+        for (var cardIndex = 0; cardIndex < 3; cardIndex++) {
+          game.players[playerIndex].hand.add(game.deck.cards.removeLast());
+        }
+      }
+      return game;
+    }
+
+    Future<void> toggle(WidgetTester tester, String label) async {
+      await tester.tap(find.byKey(const ValueKey('options-menu')));
+      await tester.pumpAndSettle();
+      final toggleItem = find.byKey(
+        const ValueKey('toggle-opponent-cards-menu-item'),
+      );
+      expect(toggleItem, kDebugMode ? findsOneWidget : findsNothing);
+      if (!kDebugMode) return;
+      expect(find.text(label), findsOneWidget);
+      await tester.tap(toggleItem);
+      await tester.pumpAndSettle();
+    }
+
+    for (final playerCount in [2, 3, 4]) {
+      final game = gameWithPlayers(playerCount);
+      final originalHands = game.players
+          .map((player) => player.hand.map((card) => card.id).toList())
+          .toList();
+      final originalStock = game.deck.cards.map((card) => card.id).toList();
+      final originalDiscard = game.discardPile.map((card) => card.id).toList();
+      final originalMelds = game.players
+          .map((player) => player.melds
+              .map((meld) => meld.cards.map((card) => card.id).toList())
+              .toList())
+          .toList();
+      final originalTurnId = game.turnId;
+      final originalHasDrawn = game.hasDrawnThisTurn;
+      final originalPhase = game.phase;
+      final originalFirstTurn = game.firstTurnOfRound;
+      await tester.binding.setSurfaceSize(const Size(800, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GameScreen(
+            game: game,
+            persistence: InMemoryGamePersistence(),
+          ),
+        ),
+      );
+      await tester.pump();
+      final geometryKeys = [
+        'table-surface',
+        'human-hand-group',
+        'human-controls-group',
+        if (playerCount == 3) 'three-player-board',
+        if (playerCount == 4) 'four-player-board',
+      ];
+      final hiddenGeometry = {
+        for (final key in geometryKeys)
+          key: tester.getRect(find.byKey(ValueKey(key))),
+      };
+
+      if (playerCount == 2) {
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('opponent-hand-group')),
+            matching: find.byType(CardBackWidget),
+          ),
+          findsNWidgets(3),
+        );
+      } else {
+        final topPlayerIndex = 2;
+        expect(
+          find.byKey(ValueKey(
+            'debug-opponent-card-top-${game.players[topPlayerIndex].hand.first.id}',
+          )),
+          findsNothing,
+        );
+      }
+
+      if (kDebugMode) {
+        await toggle(tester, 'Mostrar cartas de los contrincantes');
+        if (playerCount == 2) {
+          final opponentCards = find.descendant(
+            of: find.byKey(const ValueKey('opponent-hand-group')),
+            matching: find.byType(CardWidget),
+          );
+          expect(
+            opponentCards,
+            findsNWidgets(3),
+          );
+          await tester.tap(opponentCards.first, warnIfMissed: false);
+          await tester.pump();
+          expect(
+            game.players[1].hand.map((card) => card.id).toList(),
+            originalHands[1],
+          );
+        } else {
+          final expectedOpponentCardCount = (playerCount - 1) * 3;
+          final seatPlayerIndices = playerCount == 3
+              ? {'top': 2, 'right': 1}
+              : {'top': 2, 'right': 1, 'left': 3};
+          for (final entry in seatPlayerIndices.entries) {
+            for (final card in game.players[entry.value].hand) {
+              expect(
+                find.byKey(
+                  ValueKey('debug-opponent-card-${entry.key}-${card.id}'),
+                ),
+                findsOneWidget,
+              );
+            }
+          }
+          expect(
+            find.byWidgetPredicate(
+              (widget) => widget is CardWidget &&
+                  widget.key is ValueKey &&
+                  (widget.key as ValueKey).value
+                      .toString()
+                      .startsWith('debug-opponent-card-'),
+            ),
+            findsNWidgets(expectedOpponentCardCount),
+          );
+          if (playerCount == 4) {
+            expect(
+              find.byKey(ValueKey(
+                'debug-opponent-card-left-${game.players[3].hand.first.id}',
+              )),
+              findsOneWidget,
+            );
+          }
+        }
+        for (final key in geometryKeys) {
+          expect(
+            tester.getRect(find.byKey(ValueKey(key))),
+            hiddenGeometry[key],
+            reason: '$key changed size or position when opponent cards appeared',
+          );
+        }
+        expect(
+          find.byKey(const ValueKey('sort-rank-button')).hitTestable(),
+          findsOneWidget,
+        );
+        await toggle(tester, 'Ocultar cartas de los contrincantes');
+        if (playerCount == 2) {
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('opponent-hand-group')),
+              matching: find.byType(CardBackWidget),
+            ),
+            findsNWidgets(3),
+          );
+        } else {
+          expect(
+            find.byKey(ValueKey(
+              'debug-opponent-card-top-${game.players[2].hand.first.id}',
+            )),
+            findsNothing,
+          );
+        }
+        for (final key in geometryKeys) {
+          expect(
+            tester.getRect(find.byKey(ValueKey(key))),
+            hiddenGeometry[key],
+            reason: '$key changed size or position when opponent cards were hidden',
+          );
+        }
+      }
+
+      expect(
+        game.players.map((player) => player.hand.map((card) => card.id).toList()).toList(),
+        originalHands,
+      );
+      expect(game.deck.cards.map((card) => card.id).toList(), originalStock);
+      expect(game.discardPile.map((card) => card.id).toList(), originalDiscard);
+      expect(
+        game.players
+            .map((player) => player.melds
+                .map((meld) => meld.cards.map((card) => card.id).toList())
+                .toList())
+            .toList(),
+        originalMelds,
+      );
+      expect(game.currentPlayerIndex, 0);
+      expect(game.turnId, originalTurnId);
+      expect(game.hasDrawnThisTurn, originalHasDrawn);
+      expect(game.phase, originalPhase);
+      expect(game.firstTurnOfRound, originalFirstTurn);
+    }
+  });
+
+  testWidgets('opponent-card menu option follows the debug-build gate', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(home: GameScreen(game: GameFactory.createInitialGame())),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('options-menu')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('toggle-opponent-cards-menu-item')),
+      kDebugMode ? findsOneWidget : findsNothing,
+    );
+  });
+
+  testWidgets('revealed opponent hands use the exact visual rank order', (
+    tester,
+  ) async {
+    const expectedPerPlayer = [
+      0, 1, 3, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    ];
+    for (final playerCount in [2, 3, 4]) {
+      final game = Game(
+        deck: Deck()..cards.clear(),
+        players: List.generate(playerCount, (index) => Player('Player $index')),
+      );
+      for (var playerIndex = 0; playerIndex < playerCount; playerIndex++) {
+        game.players[playerIndex].hand.addAll(
+          _visualSortFixture(playerIndex * 100),
+        );
+      }
+      final originalHands = game.players
+          .map((player) => player.hand.map((card) => card.id).toList())
+          .toList();
+      await tester.binding.setSurfaceSize(const Size(900, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GameScreen(
+            key: ValueKey('exact-sort-game-$playerCount'),
+            game: game,
+            persistence: InMemoryGamePersistence(),
+          ),
+        ),
+      );
+      await tester.pump();
+      if (!kDebugMode) continue;
+      await tester.tap(find.byKey(const ValueKey('options-menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('Mostrar cartas de los contrincantes'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('toggle-opponent-cards-menu-item')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('options-menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('Ocultar cartas de los contrincantes'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('toggle-opponent-cards-menu-item')));
+      await tester.pumpAndSettle();
+
+      final allOpponentIds = <int>{
+        for (var playerIndex = 1; playerIndex < playerCount; playerIndex++)
+          ...originalHands[playerIndex],
+      };
+      expect(
+        find.byWidgetPredicate(
+          (widget) => widget is CardWidget && allOpponentIds.contains(widget.card.id),
+        ),
+        findsNothing,
+        reason: '$playerCount-player cards should be hidden after selecting Hide',
+      );
+      await tester.tap(find.byKey(const ValueKey('options-menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('Mostrar cartas de los contrincantes'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('toggle-opponent-cards-menu-item')));
+      await tester.pumpAndSettle();
+
+      final seats = {
+        for (var playerIndex = 1; playerIndex < playerCount; playerIndex++)
+          playerIndex: playerCount == 2
+              ? 'opponent-hand-group'
+              : seatForPlayer(
+                  playerCount: playerCount,
+                  playerIndex: playerIndex,
+                ).name,
+      };
+      for (final entry in seats.entries) {
+        if (playerCount == 2) {
+          expect(
+            find.byKey(const ValueKey('opponent-hand-group')),
+            findsOneWidget,
+            reason: '$playerCount-player ${entry.value} hand is not mounted',
+          );
+        }
+        final expectedIds = expectedPerPlayer
+            .map((id) => entry.key * 100 + id)
+            .toSet();
+        final cardsFinder = find.byWidgetPredicate(
+          (widget) => widget is CardWidget && expectedIds.contains(widget.card.id),
+        );
+        final cards = cardsFinder
+            .evaluate()
+            .map((element) => element.widget as CardWidget)
+            .toList();
+        final renderedIds = cards.map((card) => card.card.id).toList();
+        expect(
+          cards.length,
+          expectedIds.length,
+          reason: '$playerCount-player player ${entry.key} at ${entry.value} expected ${expectedIds.length} cards, rendered $renderedIds',
+        );
+        expect(
+          renderedIds.toSet(),
+          expectedIds,
+          reason: '$playerCount-player player ${entry.key} at ${entry.value} rendered the wrong card IDs: $renderedIds',
+        );
+        if (playerCount > 2) {
+          for (final cardId in expectedIds) {
+            final renderedCard = cards.singleWhere(
+              (card) => card.card.id == cardId,
+            );
+            expect(
+              renderedCard.key,
+              ValueKey('debug-opponent-card-${entry.value}-$cardId'),
+              reason: '$playerCount-player player ${entry.key} should render card $cardId at the ${entry.value} seat; found key ${renderedCard.key}',
+            );
+          }
+        }
+        cards.sort((first, second) {
+            return tester
+                .getRect(find.byWidget(first))
+                .left
+                .compareTo(tester.getRect(find.byWidget(second)).left);
+        });
+        expect(
+          cards.map((card) => card.card.id).toList(),
+          expectedPerPlayer.map((id) => entry.key * 100 + id).toList(),
+          reason: '$playerCount-player opponent ${entry.value} cards are not left-to-right sorted',
+        );
+        expect(
+          cards.map((card) => card.card.shortRank).toList(),
+          [
+            '0', '0', 'K', 'K', 'Q', 'J', '10', '9',
+            '8', '7', '6', '5', '4', '3', '2', 'A',
+          ],
+          reason: '$playerCount-player opponent ${entry.value} has the wrong rank order',
+        );
+        expect(
+          cards.take(2).every((card) => card.card.isJoker),
+          isTrue,
+          reason: '$playerCount-player opponent ${entry.value} Jokers must be first',
+        );
+        expect(
+          cards.last.card.rank,
+          1,
+          reason: '$playerCount-player opponent ${entry.value} Ace must appear last',
+        );
+        expect(
+          game.players[entry.key].hand.map((card) => card.id).toList(),
+          originalHands[entry.key],
+          reason: '$playerCount-player opponent ${entry.value} model hand was reordered',
+        );
+      }
+      expect(
+        game.players.first.hand.map((card) => card.id).toList(),
+        originalHands.first,
+        reason: '$playerCount-player human hand was changed by opponent reveal sorting',
+      );
+    }
+  });
+
+  testWidgets('revealed opponent cards track the AI hand after its turn', (
+    tester,
+  ) async {
+    final deck = Deck();
+    final expectedCardIds = deck.cards.map((card) => card.id).toSet();
+    final game = Game(deck: deck, players: [Player('Human'), Player('AI')]);
+
+    CardModel takeCard(int id) {
+      final index = deck.cards.indexWhere((card) => card.id == id);
+      expect(index, isNot(-1), reason: 'Missing fixture card $id');
+      return deck.cards.removeAt(index);
+    }
+    game.players[0].hand.addAll([104, 105, 106, 107, 0].map(takeCard));
+    game.players[1].hand.addAll([98, 100, 102, 1, 4].map(takeCard));
+    game
+      ..currentPlayerIndex = 1
+      ..firstTurnOfRound = false
+      ..hasDrawnThisTurn = false;
+    final originalTurnId = game.turnId;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GameScreen(game: game, persistence: InMemoryGamePersistence()),
+      ),
+    );
+    await tester.pump();
+    if (!kDebugMode) {
+      expect(find.byKey(const ValueKey('toggle-opponent-cards-menu-item')), findsNothing);
+      return;
+    }
+    await tester.tap(find.byKey(const ValueKey('options-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('toggle-opponent-cards-menu-item')));
+    await tester.pumpAndSettle();
+    for (var frame = 0; frame < 12 && game.turnId == originalTurnId; frame++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(game.phase, GamePhase.playing);
+    expect(game.turnId, originalTurnId + 1);
+    expect(game.currentPlayerIndex, 0);
+    expect(game.players[1].hand, hasLength(5));
+    expect(game.players[1].melds, isEmpty);
+    expect(game.discardPile, hasLength(1));
+    final modelHandOrderAfterTurn = game.players[1].hand.map((card) => card.id).toList();
+    final renderedCards = find
+        .descendant(
+          of: find.byKey(const ValueKey('opponent-hand-group')),
+          matching: find.byType(CardWidget),
+        )
+        .evaluate()
+        .map((element) => element.widget as CardWidget)
+        .toList()
+      ..sort((first, second) {
+        return tester
+            .getRect(find.byWidget(first))
+            .left
+            .compareTo(tester.getRect(find.byWidget(second)).left);
+      });
+    expect(
+      renderedCards.map((card) => card.card.id).toList(),
+      _expectedOpponentVisualIds(game.players[1].hand),
+    );
+    expect(
+      game.players[1].hand.map((card) => card.id).toList(),
+      modelHandOrderAfterTurn,
+    );
+    final allCardIds = [
+      ...game.deck.cards.map((card) => card.id),
+      ...game.discardPile.map((card) => card.id),
+      ...game.players.expand((player) => player.hand.map((card) => card.id)),
+      ...game.players.expand((player) => player.melds.expand(
+            (meld) => meld.cards.map((card) => card.id),
+          )),
+    ];
+    expect(allCardIds, hasLength(expectedCardIds.length));
+    expect(allCardIds.toSet(), expectedCardIds);
+    expect(allCardIds.toSet(), hasLength(allCardIds.length));
+  });
+
   testWidgets('cancel opening replaces Undo and restores the hand', (tester) async {
     final game = _threePlayerGame(humanCardCount: 3, includeMelds: false);
     game.firstTurnOfRound = false;

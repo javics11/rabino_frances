@@ -4,7 +4,37 @@ import 'package:rabino_frances/models/deck.dart';
 import 'package:rabino_frances/models/game.dart';
 import 'package:rabino_frances/models/game_state.dart';
 import 'package:rabino_frances/models/player.dart';
+import 'package:rabino_frances/models/spanish_suit.dart';
+import 'package:rabino_frances/models/meld.dart';
+import 'package:rabino_frances/rules/rabino_rules.dart';
 import 'package:rabino_frances/services/ai_service.dart';
+
+CardModel _card(int id, int rank, SpanishSuit suit) =>
+    CardModel(id: id, rank: rank, suit: suit);
+
+Game _aiGame({bool opened = false}) {
+  final players = [Player('You'), Player('AI')];
+  final game = Game(deck: Deck(), players: players)
+    ..currentPlayerIndex = 1
+    ..firstTurnOfRound = false;
+  players[1]
+    ..hasOpened = opened
+    ..openingState = opened ? OpeningState.completed : OpeningState.notStarted;
+  return game;
+}
+
+void _setStock(Game game, List<CardModel> cards) {
+  game.deck.cards
+    ..clear()
+    ..addAll(cards);
+}
+
+List<CardModel> _allCards(Game game) => [
+      ...game.deck.cards,
+      ...game.discardPile,
+      ...game.players.expand((player) => player.hand),
+      ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ];
 
 void main() {
   test('AI plays the current AI player only', () {
@@ -64,5 +94,287 @@ void main() {
     expect(players[2].hand, isEmpty);
     expect(players[3].hand, isEmpty);
     expect(game.discardPile, hasLength(1));
+  });
+
+  test('unopened AI takes a discard that enables exactly 51 points', () {
+    final game = _aiGame();
+    final cards = [
+      _card(1001, 13, SpanishSuit.bastos),
+      _card(1002, 13, SpanishSuit.copas),
+      _card(1003, 7, SpanishSuit.bastos),
+      _card(1004, 7, SpanishSuit.copas),
+      _card(1005, 7, SpanishSuit.oros),
+      _card(1006, 2, SpanishSuit.espadas),
+      _card(1007, 3, SpanishSuit.espadas),
+    ];
+    game.currentPlayer.hand.addAll(cards);
+    final pickedUp = _card(1008, 13, SpanishSuit.oros);
+    game.discardPile.add(pickedUp);
+    final stockCard = _card(1009, 8, SpanishSuit.espadas);
+    _setStock(game, [stockCard]);
+
+    AiService(game: game).playTurn();
+
+    final ai = game.players[1];
+    expect(ai.hasOpened, isTrue);
+    expect(ai.melds, hasLength(2));
+    expect(ai.openingPoints, 51);
+    expect(
+      ai.melds.fold<int>(0, (points, meld) => points + RabinoRules.meldPoints(meld)!),
+      51,
+    );
+    expect(game.deck.cards, [stockCard]);
+    expect(game.currentPlayerIndex, 0);
+    expect(_allCards(game).map((card) => card.id).toSet(),
+        cards.map((card) => card.id).toSet()..add(pickedUp.id)..add(stockCard.id));
+    expect(_allCards(game).map((card) => card.id).length,
+        _allCards(game).map((card) => card.id).toSet().length);
+  });
+
+  test('unopened AI takes a discard enabling more than 51 with a Joker', () {
+    final game = _aiGame();
+    final ai = game.currentPlayer;
+    final initialHand = [
+      _card(1010, 13, SpanishSuit.bastos),
+      _card(1011, 13, SpanishSuit.copas),
+      _card(1012, 7, SpanishSuit.oros),
+      const CardModel(id: 1014, isJoker: true),
+      _card(1013, 8, SpanishSuit.oros),
+      _card(1015, 2, SpanishSuit.bastos),
+      _card(1016, 4, SpanishSuit.copas),
+      _card(1017, 10, SpanishSuit.espadas),
+    ];
+    ai.hand.addAll(initialHand);
+    final pickedUp = _card(1018, 13, SpanishSuit.oros);
+    game.discardPile.add(pickedUp);
+    final stockCard = _card(1019, 9, SpanishSuit.espadas);
+    _setStock(game, [stockCard]);
+    final expectedCardIds = {
+      ...initialHand.map((card) => card.id),
+      pickedUp.id,
+      stockCard.id,
+    };
+
+    AiService(game: game).playTurn();
+
+    expect(ai.hasOpened, isTrue);
+    expect(ai.openingPoints, 54);
+    expect(ai.melds.length, greaterThanOrEqualTo(2));
+    final jokerMeld = ai.melds.firstWhere(
+      (meld) => meld.cards.any((card) => card.id == 1014),
+    );
+    expect(jokerMeld.jokerAssignments[1014]!.rank, 9);
+    expect(jokerMeld.jokerAssignments[1014]!.suit, SpanishSuit.oros);
+    expect(RabinoRules.meldPoints(jokerMeld), 24);
+    expect(game.currentPlayerIndex, 0);
+    expect(game.deck.cards, hasLength(1));
+    final allCardIds = _allCards(game).map((card) => card.id).toList();
+    expect(allCardIds, hasLength(expectedCardIds.length));
+    expect(allCardIds.toSet(), expectedCardIds);
+    expect(allCardIds.toSet(), hasLength(allCardIds.length));
+  });
+
+  test('AI uses the legal Ace value when the discard enables 63 points', () {
+    final game = _aiGame();
+    game.currentPlayer.hand.addAll([
+      _card(1120, 13, SpanishSuit.bastos),
+      _card(1121, 13, SpanishSuit.copas),
+      _card(1122, 13, SpanishSuit.oros),
+      _card(1123, 1, SpanishSuit.bastos),
+      _card(1124, 1, SpanishSuit.copas),
+      _card(1125, 2, SpanishSuit.espadas),
+      _card(1126, 3, SpanishSuit.espadas),
+    ]);
+    game.discardPile.add(_card(1127, 1, SpanishSuit.oros));
+    final stockCard = _card(1128, 8, SpanishSuit.bastos);
+    _setStock(game, [stockCard]);
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].hasOpened, isTrue);
+    expect(game.players[1].openingPoints, 63);
+    expect(game.players[1].melds, hasLength(2));
+    expect(game.deck.cards, [stockCard]);
+    expect(game.currentPlayerIndex, 0);
+    expect(_allCards(game).map((card) => card.id).toSet(), hasLength(9));
+  });
+
+  test('unopened AI rejects an insufficient discard and draws from stock', () {
+    final game = _aiGame();
+    game.currentPlayer.hand.addAll([
+      _card(1020, 2, SpanishSuit.bastos),
+      _card(1021, 10, SpanishSuit.copas),
+    ]);
+    final discard = _card(1022, 4, SpanishSuit.espadas);
+    game.discardPile.add(discard);
+    final stockCard = _card(1023, 9, SpanishSuit.oros);
+    _setStock(game, [stockCard]);
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].hasOpened, isFalse);
+    expect(game.players[1].openingState, OpeningState.notStarted);
+    expect(game.discardPile, contains(discard));
+    expect(game.deck.cards, isEmpty);
+    expect(game.currentPlayerIndex, 0);
+    expect(_allCards(game).map((card) => card.id).toSet(),
+        {1020, 1021, 1022, 1023});
+    expect(_allCards(game).map((card) => card.id).length, 4);
+  });
+
+  test('AI opens after stock draw reaches exactly 51', () {
+    final game = _aiGame();
+    game.currentPlayer.hand.addAll([
+      _card(1030, 13, SpanishSuit.bastos),
+      _card(1031, 13, SpanishSuit.copas),
+      _card(1032, 7, SpanishSuit.bastos),
+      _card(1033, 7, SpanishSuit.copas),
+      _card(1034, 7, SpanishSuit.oros),
+      _card(1035, 2, SpanishSuit.espadas),
+      _card(1036, 3, SpanishSuit.espadas),
+    ]);
+    _setStock(game, [_card(1037, 13, SpanishSuit.oros)]);
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].hasOpened, isTrue);
+    expect(game.players[1].openingPoints, 51);
+    expect(game.players[1].melds, hasLength(2));
+    expect(game.deck.cards, isEmpty);
+    expect(game.currentPlayerIndex, 0);
+    expect(_allCards(game).map((card) => card.id).toSet(), hasLength(8));
+  });
+
+  test('AI checks the starter initial 15-card hand without drawing again', () {
+    final game = _aiGame()
+      ..firstTurnOfRound = true
+      ..startingPlayerIndex = 1
+      ..hasDrawnThisTurn = true;
+    final ai = game.currentPlayer;
+    ai.hand.addAll([
+      _card(1040, 13, SpanishSuit.bastos),
+      _card(1041, 13, SpanishSuit.copas),
+      _card(1042, 13, SpanishSuit.oros),
+      _card(1043, 7, SpanishSuit.bastos),
+      _card(1044, 7, SpanishSuit.copas),
+      _card(1045, 7, SpanishSuit.oros),
+      for (var index = 0; index < 9; index++)
+        _card(1050 + index, index + 2, SpanishSuit.espadas),
+    ]);
+    final stockCard = _card(1060, 10, SpanishSuit.bastos);
+    _setStock(game, [stockCard]);
+
+    AiService(game: game).playTurn();
+
+    expect(ai.hasOpened, isTrue);
+    expect(game.deck.cards, [stockCard]);
+    if (game.phase == GamePhase.playing) {
+      expect(game.currentPlayerIndex, 0);
+    } else {
+      expect(game.phase, GamePhase.readyForNextMatch);
+      expect(game.currentPlayerIndex, 1);
+    }
+    expect(_allCards(game).map((card) => card.id).toSet(), hasLength(16));
+    expect(_allCards(game).map((card) => card.id).length, 16);
+  });
+
+  test('AI below 51 does not open and completes its turn', () {
+    final game = _aiGame();
+    game.currentPlayer.hand.addAll([
+      _card(1070, 2, SpanishSuit.bastos),
+      _card(1071, 5, SpanishSuit.copas),
+      _card(1072, 9, SpanishSuit.espadas),
+    ]);
+    _setStock(game, [_card(1073, 12, SpanishSuit.oros)]);
+
+    AiService(game: game).playTurn();
+
+    expect(game.currentPlayerIndex, 0);
+    expect(game.players[1].hasOpened, isFalse);
+    expect(game.players[1].openingState, OpeningState.notStarted);
+    expect(game.hasDrawnThisTurn, isFalse);
+    expect(_allCards(game).map((card) => card.id).toSet(), hasLength(4));
+  });
+
+  test('already-opened AI takes a discard that creates a legal meld', () {
+    final game = _aiGame(opened: true);
+    game.currentPlayer.hand.addAll([
+      _card(1080, 5, SpanishSuit.oros),
+      _card(1081, 6, SpanishSuit.oros),
+      _card(1082, 2, SpanishSuit.bastos),
+    ]);
+    game.discardPile.add(_card(1083, 7, SpanishSuit.oros));
+    final stockCard = _card(1084, 11, SpanishSuit.espadas);
+    _setStock(game, [stockCard]);
+
+    AiService(game: game).playTurn();
+
+    expect(game.deck.cards, [stockCard]);
+    expect(game.currentPlayerIndex, 0);
+    expect(game.players[1].hasOpened, isTrue);
+    expect(_allCards(game).map((card) => card.id).toSet(), hasLength(5));
+  });
+
+  test('already-opened AI leaves a useless discard and draws stock', () {
+    final game = _aiGame(opened: true);
+    game.currentPlayer.hand.addAll([
+      _card(1090, 2, SpanishSuit.bastos),
+      _card(1091, 10, SpanishSuit.copas),
+    ]);
+    final uselessDiscard = _card(1092, 7, SpanishSuit.espadas);
+    game.discardPile.add(uselessDiscard);
+    _setStock(game, [_card(1093, 9, SpanishSuit.oros)]);
+
+    AiService(game: game).playTurn();
+
+    expect(game.deck.cards, isEmpty);
+    expect(game.discardPile, contains(uselessDiscard));
+    expect(game.currentPlayerIndex, 0);
+    expect(_allCards(game).map((card) => card.id).toSet(), hasLength(4));
+  });
+
+  test('already-opened AI takes a discard that can extend its table meld', () {
+    final game = _aiGame(opened: true);
+    game.currentPlayer.hand.addAll([
+      _card(1110, 2, SpanishSuit.bastos),
+      _card(1111, 10, SpanishSuit.copas),
+    ]);
+    game.currentPlayer.melds.add(Meld(cards: [
+      _card(1112, 5, SpanishSuit.oros),
+      _card(1113, 6, SpanishSuit.oros),
+      _card(1114, 7, SpanishSuit.oros),
+    ]));
+    game.discardPile.add(_card(1115, 8, SpanishSuit.oros));
+    final stockCard = _card(1116, 12, SpanishSuit.espadas);
+    _setStock(game, [stockCard]);
+
+    AiService(game: game).playTurn();
+
+    expect(game.deck.cards, [stockCard]);
+    expect(game.currentPlayerIndex, 0);
+    expect(game.players[1].melds.single.cards, hasLength(3));
+    expect(_allCards(game).map((card) => card.id).toSet(), hasLength(7));
+  });
+
+  test('AI stops immediately when opening melds finish the round', () {
+    final game = _aiGame()
+      ..hasDrawnThisTurn = true;
+    game.currentPlayer.hand.addAll([
+      _card(1100, 13, SpanishSuit.bastos),
+      _card(1101, 13, SpanishSuit.copas),
+      _card(1102, 13, SpanishSuit.oros),
+      _card(1103, 7, SpanishSuit.bastos),
+      _card(1104, 7, SpanishSuit.copas),
+      _card(1105, 7, SpanishSuit.oros),
+    ]);
+
+    AiService(game: game).playTurn();
+
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory, hasLength(1));
+    expect(game.players[1].hasOpened, isTrue);
+    expect(game.players[1].hand, isEmpty);
+    expect(game.players[1].melds, hasLength(2));
+    expect(game.currentPlayerIndex, 1);
   });
 }
