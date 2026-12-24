@@ -145,9 +145,12 @@ void main() {
             [leftCardKey],
             [],
           ],
+          ownerPlayerIndex: 2,
         );
 
     expect(find(left.center).type, DropTargetType.existingMeld);
+    expect(find(left.center).ownerPlayerIndex, 2);
+    expect(find(left.center).meldIndex, 0);
     expect(find(right.center).type, DropTargetType.existingMeld);
     expect(find(Offset(card.center.dx, card.center.dy)).type,
         DropTargetType.existingMeld);

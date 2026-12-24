@@ -6,6 +6,7 @@ import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/deck.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/rules/rabino_rules.dart';
+import 'package:rabino_frances/services/game_service.dart';
 
 CardModel c(int id, int rank, [SpanishSuit suit = SpanishSuit.bastos]) =>
     CardModel(id: id, rank: rank, suit: suit);
@@ -491,5 +492,155 @@ void main() {
 
     expect(game.selectMeldAdditionAlternative(0, result, true), isNotNull);
     expect(game.selectMeldAdditionAlternative(0, result, false), isNotNull);
+  });
+
+  test('opened player extends another player meld and Undo restores ownership', () {
+    final game = Game(deck: Deck(), players: [Player('Human'), Player('AI')]);
+    final ownerMeld = Meld(cards: [c(800, 7), c(801, 6), c(802, 5)]);
+    final addition = c(803, 8);
+    game
+      ..currentPlayerIndex = 0
+      ..hasDrawnThisTurn = true;
+    game.players[0]
+      ..hasOpened = true
+      ..openingState = OpeningState.completed
+      ..hand.addAll([addition, c(804, 2)]);
+    game.players[1].melds.add(ownerMeld);
+    final initialIds = [
+      ...game.deck.cards,
+      ...game.discardPile,
+      ...game.players.expand((player) => player.hand),
+      ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toSet();
+
+    final service = GameService(game: game);
+    final target = const MeldTarget(ownerPlayerIndex: 1, meldIndex: 0);
+    final result = service.resolveTableMeldAddition(target, [0]);
+    expect(result, isNotNull);
+    expect(service.applyTableMeldAddition(target, [0], result!.alternatives.single), isTrue);
+
+    expect(game.players[1].melds.single.cards.map((card) => card.id), [803, 800, 801, 802]);
+    expect(game.players[0].melds, isEmpty);
+    expect(game.players[0].hand.map((card) => card.id), [804]);
+    expect(game.players.expand((player) => player.melds).expand((meld) => meld.cards)
+        .where((card) => card.id == 803), hasLength(1));
+    final allIds = [
+      ...game.deck.cards,
+      ...game.discardPile,
+      ...game.players.expand((player) => player.hand),
+      ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toList();
+    expect(allIds.length, initialIds.length);
+    expect(allIds.toSet(), initialIds);
+    expect(allIds.toSet().length, allIds.length);
+
+    expect(service.undo(), isTrue);
+    expect(game.players[1].melds.single.cards.map((card) => card.id), [800, 801, 802]);
+    expect(game.players[0].hand.map((card) => card.id), [803, 804]);
+  });
+
+  test('unopened player cannot add to another owner meld without mutation', () {
+    final game = Game(deck: Deck(), players: [Player('Human'), Player('AI')]);
+    final ownerMeld = Meld(cards: [c(810, 7), c(811, 6), c(812, 5)]);
+    final addition = c(813, 8);
+    game.hasDrawnThisTurn = true;
+    game.players[0].hand.add(addition);
+    game.players[1].melds.add(ownerMeld);
+    final target = const MeldTarget(ownerPlayerIndex: 1, meldIndex: 0);
+
+    expect(game.resolveTableMeldAddition(target, [0]), isNull);
+    expect(game.addCardsToTableMeld(target, [0]), isFalse);
+    expect(game.players[0].hand, [addition]);
+    expect(ownerMeld.cards.map((card) => card.id), [810, 811, 812]);
+    expect(ownerMeld.jokerAssignments, isEmpty);
+  });
+
+  test('player can add to another meld after completing opening this turn', () {
+    final game = Game(deck: Deck(), players: [Player('Human'), Player('AI')])
+      ..hasDrawnThisTurn = true;
+    final openingRun = Meld(cards: [
+      c(815, 12, SpanishSuit.espadas),
+      c(816, 11, SpanishSuit.espadas),
+      c(817, 10, SpanishSuit.espadas),
+    ]);
+    final openingGroup = Meld(cards: [
+      c(818, 4, SpanishSuit.bastos),
+      c(819, 4, SpanishSuit.copas),
+      c(824, 4, SpanishSuit.espadas),
+    ]);
+    final otherPlayerMeld = Meld(cards: [
+      c(825, 2, SpanishSuit.bastos),
+      c(826, 2, SpanishSuit.copas),
+      c(827, 2, SpanishSuit.espadas),
+    ]);
+    final player = game.currentPlayer;
+    player.melds.addAll([openingRun, openingGroup]);
+    player.recordOpeningMeld(openingRun, 33);
+    player.recordOpeningMeld(openingGroup, 12);
+    player.hand.addAll([
+      c(828, 9, SpanishSuit.espadas),
+      c(829, 2, SpanishSuit.oros),
+      c(830, 1, SpanishSuit.copas),
+    ]);
+    game.players[1].melds.add(otherPlayerMeld);
+
+    expect(player.hasOpened, isFalse);
+    expect(player.openingPoints, 45);
+    expect(game.addCardsToTableMeld(
+      const MeldTarget(ownerPlayerIndex: 0, meldIndex: 0), [0],
+    ), isTrue);
+    expect(player.hasOpened, isTrue);
+    expect(game.addCardsToTableMeld(
+      const MeldTarget(ownerPlayerIndex: 1, meldIndex: 0), [0],
+    ), isTrue);
+    expect(player.hand.map((card) => card.id), [830]);
+    expect(otherPlayerMeld.cards.map((card) => card.id), [825, 826, 827, 829]);
+  });
+
+  test('cross-owner Joker recovery keeps the meld with its owner', () {
+    final joker = j(820);
+    final ownerMeld = run([c(821, 7), joker, c(822, 5)], {
+      820: const JokerAssignment(jokerId: 820, rank: 6, suit: SpanishSuit.bastos),
+    });
+    final natural = c(823, 6);
+    final game = Game(deck: Deck(), players: [Player('Human'), Player('AI')])
+      ..hasDrawnThisTurn = true;
+    game.players[0]
+      ..hasOpened = true
+      ..openingState = OpeningState.completed
+      ..hand.add(natural);
+    game.players[1].melds.add(ownerMeld);
+    final target = const MeldTarget(ownerPlayerIndex: 1, meldIndex: 0);
+    final service = GameService(game: game);
+    final result = service.resolveTableMeldAddition(target, [0]);
+
+    expect(result, isNotNull);
+    expect(result!.alternatives.single.retrievedJokers.single.id, 820);
+    expect(service.applyTableMeldAddition(target, [0], result.alternatives.single), isTrue);
+    expect(game.players[1].melds.single.cards.map((card) => card.id), [821, 823, 822]);
+    expect(game.players[1].melds.single.jokerAssignments, isEmpty);
+    expect(game.players[0].hand.map((card) => card.id), [820]);
+    expect(game.players[1].hand, isEmpty);
+  });
+
+  test('table meld target rejects invalid owner, meld, and hand indexes', () {
+    final game = Game(deck: Deck(), players: [Player('Human'), Player('AI')])
+      ..hasDrawnThisTurn = true;
+    game.currentPlayer
+      ..hasOpened = true
+      ..melds.add(Meld(cards: [c(830, 7), c(831, 6), c(832, 5)]))
+      ..hand.add(c(833, 8));
+    game.players[1]
+      ..isParticipating = false
+      ..melds.add(Meld(cards: [c(834, 7), c(835, 6), c(836, 5)]));
+    final beforeHand = List<CardModel>.of(game.currentPlayer.hand);
+    final beforeMeld = List<CardModel>.of(game.currentPlayer.melds.single.cards);
+
+    expect(game.addCardsToTableMeld(const MeldTarget(ownerPlayerIndex: -1, meldIndex: 0), [0]), isFalse);
+    expect(game.addCardsToTableMeld(const MeldTarget(ownerPlayerIndex: 1, meldIndex: 0), [0]), isFalse);
+    expect(game.addCardsToTableMeld(const MeldTarget(ownerPlayerIndex: 0, meldIndex: 99), [0]), isFalse);
+    expect(game.addCardsToTableMeld(const MeldTarget(ownerPlayerIndex: 0, meldIndex: 0), [99]), isFalse);
+    expect(game.currentPlayer.hand, beforeHand);
+    expect(game.currentPlayer.melds.single.cards, beforeMeld);
   });
 }

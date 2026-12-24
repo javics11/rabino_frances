@@ -268,6 +268,36 @@ void main() {
     expect(result.totalPoints, greaterThan(0));
   });
 
+  test('prefers the high-value Ace group interpretation over a straight', () {
+    final ace = natural(186, 1, SpanishSuit.oros);
+    final firstJoker = joker(187, deck: CardDeck.red);
+    final secondJoker = joker(188, deck: CardDeck.blue);
+    final cards = [ace, firstJoker, secondJoker];
+
+    final group = MeldSearch.findOptimalMelds(cards);
+    final selectedMeld = group.melds.single;
+    final runResolution = RabinoRules.resolveRunMeld(Meld(cards: cards));
+    final lowRun = Meld(
+      cards: cards,
+      jokerAssignments: runResolution.jokerAssignments,
+    );
+
+    expect(group.meldCount, 1);
+    expect(group.totalPoints, 33);
+    expect(selectedMeld.points, 33);
+    expect(
+      RabinoRules.groupMeldPoints(Meld(
+        cards: selectedMeld.cards,
+        jokerAssignments: selectedMeld.jokerAssignments,
+      )),
+      33,
+    );
+    expect(runResolution.type, RabinoMeldValidation.validRun);
+    expect(RabinoRules.meldPoints(lowRun), 6);
+    expect(selectedMeld.jokerAssignments.values.map((a) => a.rank),
+        everyElement(1));
+  });
+
   test('finds opening combinations at and above exactly 51 points', () {
     final exact = MeldSearch.findOpening([
       natural(150, 10, SpanishSuit.oros),

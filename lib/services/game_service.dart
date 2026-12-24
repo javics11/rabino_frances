@@ -160,10 +160,22 @@ class GameService {
     List<int> handIndexes, {
     int? insertionIndex,
   }) {
+    return addCardsToTableMeld(
+      MeldTarget(ownerPlayerIndex: game.currentPlayerIndex, meldIndex: meldIndex),
+      handIndexes,
+      insertionIndex: insertionIndex,
+    );
+  }
+
+  bool addCardsToTableMeld(
+    MeldTarget target,
+    List<int> handIndexes, {
+    int? insertionIndex,
+  }) {
     if (!game.hasDrawnThisTurn) return false;
     final snapshot = game.deepCopy();
-    final success = game.addCardsToMeld(
-      meldIndex,
+    final success = game.addCardsToTableMeld(
+      target,
       handIndexes,
       insertionIndex: insertionIndex,
     );
@@ -176,18 +188,34 @@ class GameService {
   MeldAdditionResult? resolveAddCardsToMeld(
     int meldIndex,
     List<int> handIndexes,
-  ) {
-    return game.resolveAddCardsToMeld(meldIndex, handIndexes);
-  }
+  ) => resolveTableMeldAddition(
+    MeldTarget(ownerPlayerIndex: game.currentPlayerIndex, meldIndex: meldIndex),
+    handIndexes,
+  );
+
+  MeldAdditionResult? resolveTableMeldAddition(
+    MeldTarget target,
+    List<int> handIndexes,
+  ) => game.resolveTableMeldAddition(target, handIndexes);
 
   bool applyMeldAddition(
     int meldIndex,
     List<int> handIndexes,
     MeldAdditionAlternative alternative,
+  ) => applyTableMeldAddition(
+    MeldTarget(ownerPlayerIndex: game.currentPlayerIndex, meldIndex: meldIndex),
+    handIndexes,
+    alternative,
+  );
+
+  bool applyTableMeldAddition(
+    MeldTarget target,
+    List<int> handIndexes,
+    MeldAdditionAlternative alternative,
   ) {
     if (!game.hasDrawnThisTurn) return false;
     final snapshot = game.deepCopy();
-    final success = game.applyMeldAddition(meldIndex, handIndexes, alternative);
+    final success = game.applyTableMeldAddition(target, handIndexes, alternative);
     if (success) _record(snapshot);
     _clearHistoryIfMatchFinished();
     if (success) onChanged?.call();
@@ -198,9 +226,17 @@ class GameService {
     int meldIndex,
     MeldAdditionResult result,
     bool before,
-  ) {
-    return game.selectMeldAdditionAlternative(meldIndex, result, before);
-  }
+  ) => selectTableMeldAdditionAlternative(
+    MeldTarget(ownerPlayerIndex: game.currentPlayerIndex, meldIndex: meldIndex),
+    result,
+    before,
+  );
+
+  MeldAdditionAlternative? selectTableMeldAdditionAlternative(
+    MeldTarget target,
+    MeldAdditionResult result,
+    bool before,
+  ) => game.selectTableMeldAdditionAlternative(target, result, before);
 
   void sortCurrentPlayerByRank() {
     SortService.sortByRank(game.currentPlayer.hand);

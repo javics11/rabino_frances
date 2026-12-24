@@ -19,6 +19,7 @@ import 'package:rabino_frances/widgets/card_widget.dart';
 import 'package:rabino_frances/widgets/compact_ai_status.dart';
 import 'package:rabino_frances/widgets/meld_orientation.dart';
 import 'package:rabino_frances/widgets/meld_area_widget.dart';
+import 'package:rabino_frances/widgets/meld_widget.dart';
 import 'package:rabino_frances/widgets/player_hand_widget.dart';
 
 CardModel _card(int id, int rank) => CardModel(
@@ -156,6 +157,125 @@ Future<void> _pumpFourPlayerBoard(
     ),
   );
   await tester.pump();
+}
+
+Future<void> _expectCrossPlayerMeldTap(
+  WidgetTester tester, {
+  required int playerCount,
+}) async {
+  late final Game game;
+  if (playerCount == 2) {
+    game = Game(deck: Deck(), players: [Player('Javier'), Player('AI')]);
+    game.players[1].melds.add(Meld(cards: [
+      _card(911, 4), _card(912, 5), _card(913, 6),
+    ]));
+  } else if (playerCount == 3) {
+    game = _threePlayerGame();
+    game.deck.cards.clear();
+  } else {
+    game = _fourPlayerGame();
+    game.deck.cards.clear();
+  }
+  final ownerIndex = playerCount == 2 ? 1 : playerCount == 3 ? 1 : 3;
+  final areaKey = ValueKey(
+    playerCount == 2
+        ? 'opponent-meld-area'
+        : playerCount == 3
+            ? 'right-meld-area'
+            : 'left-meld-area',
+  );
+  final human = game.players[0];
+  human.hand
+    ..clear()
+    ..addAll([_card(5000 + playerCount, 7), _card(6000 + playerCount, 11)]);
+  human.hasOpened = true;
+  game.hasDrawnThisTurn = true;
+
+  void expectUniquePhysicalCardIds(String state) {
+    final ids = [
+      ...game.deck.cards,
+      ...game.discardPile,
+      ...game.players.expand((player) => player.hand),
+      ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toList();
+    expect(
+      ids.toSet().length,
+      ids.length,
+      reason: '$playerCount-player fixture has duplicate physical IDs $state',
+    );
+  }
+
+  expectUniquePhysicalCardIds('before rendering');
+
+  await tester.pumpWidget(
+    MaterialApp(
+      home: GameScreen(
+        game: game,
+        persistence: InMemoryGamePersistence(),
+      ),
+    ),
+  );
+  await tester.pump();
+  expect(tester.takeException(), isNull, reason: '$playerCount-player initial build');
+
+  void expectUniqueMeldKeys() {
+    final keys = <GlobalKey>[];
+    for (final area in tester.widgetList<MeldAreaWidget>(find.byType(MeldAreaWidget))) {
+      if (area.areaKey != null) keys.add(area.areaKey!);
+      keys.addAll(area.meldKeys ?? const <GlobalKey>[]);
+      for (final cardKeys in area.meldCardKeys ?? const <List<GlobalKey>>[]) {
+        keys.addAll(cardKeys);
+      }
+    }
+    expect(keys.toSet().length, keys.length, reason: '$playerCount-player meld keys must be unique');
+  }
+
+  expectUniqueMeldKeys();
+
+  final humanCard = find.descendant(
+    of: find.byKey(const ValueKey('human-hand-group')),
+    matching: find.byWidgetPredicate(
+      (widget) => widget is CardWidget && widget.card.id == 5000 + playerCount,
+    ),
+  );
+  expect(humanCard, findsOneWidget, reason: '$playerCount-player human hand');
+  await tester.tap(humanCard);
+  await tester.pump();
+  final targetMeld = find.descendant(
+    of: find.byKey(areaKey),
+    matching: find.byType(MeldWidget),
+  );
+  expect(targetMeld, findsOneWidget, reason: '$playerCount-player target area');
+  await tester.tap(targetMeld);
+  await tester.pump();
+  expect(tester.takeException(), isNull, reason: '$playerCount-player extension build');
+  expectUniqueMeldKeys();
+  expectUniquePhysicalCardIds('after extension');
+
+  expect(game.players[ownerIndex].melds.single.cards, hasLength(4));
+  expect(
+    game.players[ownerIndex].melds.single.cards.map((card) => card.rank).toSet(),
+    {4, 5, 6, 7},
+    reason: '$playerCount-player target owner $ownerIndex',
+  );
+  expect(game.players[0].hand.map((card) => card.id), [6000 + playerCount]);
+  expect(
+    game.players[0].melds,
+    isNot(contains(game.players[ownerIndex].melds.single)),
+  );
+
+  final undoButton = find.byKey(const ValueKey('undo-button'));
+  expect(undoButton, findsOneWidget, reason: '$playerCount-player Undo availability');
+  await tester.tap(undoButton);
+  await tester.pump();
+  expect(tester.takeException(), isNull, reason: '$playerCount-player Undo rebuild');
+  expect(game.players[ownerIndex].melds.single.cards, hasLength(3));
+  expect(
+    game.players[0].hand.map((card) => card.id),
+    [5000 + playerCount, 6000 + playerCount],
+  );
+  expectUniqueMeldKeys();
+  expectUniquePhysicalCardIds('after Undo');
 }
 
 void main() {
@@ -916,13 +1036,45 @@ void main() {
     expect(find.text('Combinaciones de Carmen'), findsOneWidget);
   });
 
+  testWidgets('two-player human can extend the AI meld', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _expectCrossPlayerMeldTap(tester, playerCount: 2);
+  });
+
+  testWidgets("three-player human can extend the right player's meld", (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _expectCrossPlayerMeldTap(tester, playerCount: 3);
+  });
+
+  testWidgets("four-player human can extend the left player's meld", (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _expectCrossPlayerMeldTap(tester, playerCount: 4);
+  });
+
   testWidgets('three-player board builds in both meld orientations', (tester) async {
     await _pumpThreePlayerBoard(tester, orientation: MeldOrientation.horizontal);
     expect(tester.takeException(), isNull);
     expect(find.byKey(const ValueKey('right-meld-area')), findsOneWidget);
+    expect(
+      tester.widgetList<MeldAreaWidget>(find.byType(MeldAreaWidget)).every(
+            (area) => area.orientation == MeldOrientation.horizontal,
+          ),
+      isTrue,
+    );
 
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
     await _pumpThreePlayerBoard(tester, orientation: MeldOrientation.vertical);
     expect(tester.takeException(), isNull);
+    expect(
+      tester.widgetList<MeldAreaWidget>(find.byType(MeldAreaWidget)).every(
+            (area) => area.orientation == MeldOrientation.vertical,
+          ),
+      isTrue,
+    );
   });
 
   testWidgets('three-player New Game preserves the player count', (tester) async {

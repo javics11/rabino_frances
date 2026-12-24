@@ -15,6 +15,15 @@ enum DiscardPickupResult {
   openingUnavailable,
 }
 
+/// Identifies a meld by its owner and its position in that owner's meld list.
+/// The owner index is deliberately separate from hand indexes.
+class MeldTarget {
+  final int ownerPlayerIndex;
+  final int meldIndex;
+
+  const MeldTarget({required this.ownerPlayerIndex, required this.meldIndex});
+}
+
 class MeldCreationResult {
   final MeldArrangementStatus status;
 
@@ -375,7 +384,41 @@ class Game {
     List<int> handIndexes, {
     int? insertionIndex,
   }) {
+    return _createMeldResult(
+      handIndexes,
+      insertionIndex: insertionIndex,
+    );
+  }
+
+  /// Creates a meld using a search-selected card order and interpretation.
+  ///
+  /// The supplied cards are matched against the current hand by physical ID,
+  /// then their Joker assignments and point value are revalidated by the
+  /// rules engine before any state is changed.
+  MeldCreationResult createMeldWithArrangement(
+    List<int> handIndexes,
+    Meld selectedMeld, {
+    required int selectedPoints,
+    int? insertionIndex,
+  }) {
+    return _createMeldResult(
+      handIndexes,
+      insertionIndex: insertionIndex,
+      selectedMeld: selectedMeld,
+      selectedPoints: selectedPoints,
+    );
+  }
+
+  MeldCreationResult _createMeldResult(
+    List<int> handIndexes, {
+    int? insertionIndex,
+    Meld? selectedMeld,
+    int? selectedPoints,
+  }) {
     if (phase != GamePhase.playing || !hasDrawnThisTurn || handIndexes.isEmpty) {
+      return const MeldCreationResult(MeldArrangementStatus.invalid);
+    }
+    if ((selectedMeld == null) != (selectedPoints == null)) {
       return const MeldCreationResult(MeldArrangementStatus.invalid);
     }
 
@@ -396,9 +439,50 @@ class Game {
     }
 
     final selectedCards = indexes.map((index) => player.hand[index]).toList();
-    final arrangement = RabinoRules.arrangeNewMeld(selectedCards);
-    if (!arrangement.isUnique) {
-      return MeldCreationResult(arrangement.status);
+    late final Meld newMeld;
+    late final int? points;
+    if (selectedMeld == null) {
+      final arrangement = RabinoRules.arrangeNewMeld(selectedCards);
+      if (!arrangement.isUnique) {
+        return MeldCreationResult(arrangement.status);
+      }
+      newMeld = Meld(
+        cards: List.of(arrangement.cards),
+        jokerAssignments: arrangement.jokerAssignments,
+      );
+      points = RabinoRules.meldPoints(newMeld);
+    } else {
+      final selectedIds = selectedCards.map((card) => card.id).toSet();
+      final arrangementIds = selectedMeld.cards.map((card) => card.id).toList();
+      if (arrangementIds.length != selectedCards.length ||
+          arrangementIds.toSet().length != arrangementIds.length ||
+          arrangementIds.toSet().length != selectedIds.length ||
+          !arrangementIds.toSet().containsAll(selectedIds)) {
+        return const MeldCreationResult(MeldArrangementStatus.invalid);
+      }
+      final cardsById = {for (final card in selectedCards) card.id: card};
+      final jokerIds = selectedCards
+          .where((card) => card.isJoker)
+          .map((card) => card.id)
+          .toSet();
+      if (selectedMeld.jokerAssignments.keys.toSet().length != jokerIds.length ||
+          !selectedMeld.jokerAssignments.keys.toSet().containsAll(jokerIds)) {
+        return const MeldCreationResult(MeldArrangementStatus.invalid);
+      }
+      newMeld = Meld(
+        cards: [for (final id in arrangementIds) cardsById[id]!],
+        jokerAssignments: selectedMeld.jokerAssignments,
+      );
+      final ordinaryPoints = RabinoRules.meldPoints(newMeld);
+      final groupPoints = RabinoRules.groupMeldPoints(newMeld);
+      points = ordinaryPoints == selectedPoints
+          ? ordinaryPoints
+          : groupPoints == selectedPoints
+              ? groupPoints
+              : null;
+      if (points == null) {
+        return const MeldCreationResult(MeldArrangementStatus.invalid);
+      }
     }
 
     if (!player.hasOpened &&
@@ -407,10 +491,6 @@ class Game {
       _captureOpeningAttempt(OpeningDrawSource.stock);
     }
 
-    final newMeld = Meld(
-      cards: List.of(arrangement.cards),
-      jokerAssignments: arrangement.jokerAssignments,
-    );
     if (insertionIndex == null) {
       player.melds.add(newMeld);
     } else {
@@ -422,7 +502,6 @@ class Game {
     }
 
     if (!player.hasOpened) {
-      final points = RabinoRules.meldPoints(newMeld);
       if (points != null) player.recordOpeningMeld(newMeld, points);
     }
     _clearCompletedOpeningAttempt();
@@ -435,24 +514,32 @@ class Game {
     int meldIndex,
     List<int> handIndexes, {
     int? insertionIndex,
+  }) => addCardsToTableMeld(
+    MeldTarget(ownerPlayerIndex: currentPlayerIndex, meldIndex: meldIndex),
+    handIndexes,
+    insertionIndex: insertionIndex,
+  );
+
+  bool addCardsToTableMeld(
+    MeldTarget target,
+    List<int> handIndexes, {
+    int? insertionIndex,
   }) {
-    if (phase != GamePhase.playing || !hasDrawnThisTurn || handIndexes.isEmpty) {
+    if (!_canTargetTableMeld(target) ||
+        phase != GamePhase.playing ||
+        !hasDrawnThisTurn ||
+        handIndexes.isEmpty) {
       return false;
     }
 
     final player = currentPlayer;
-
-    if (meldIndex < 0 || meldIndex >= player.melds.length) {
+    final owner = players[target.ownerPlayerIndex];
+    final meldIndex = target.meldIndex;
+    if (!_canActOnTargetMeld(target)) {
       return false;
     }
 
-    if (!player.hasOpened &&
-        (player.openingState != OpeningState.inProgress ||
-            !player.isOpeningMeld(player.melds[meldIndex]))) {
-      return false;
-    }
-
-    final meld = player.melds[meldIndex];
+    final meld = owner.melds[meldIndex];
     final pointsBefore = !player.hasOpened ? RabinoRules.meldPoints(meld) : null;
     if (!player.hasOpened && pointsBefore == null) return false;
     final targetIndex = insertionIndex ?? meld.cards.length;
@@ -572,8 +659,16 @@ class Game {
   MeldAdditionResult? resolveAddCardsToMeld(
     int meldIndex,
     List<int> handIndexes,
+  ) => resolveTableMeldAddition(
+    MeldTarget(ownerPlayerIndex: currentPlayerIndex, meldIndex: meldIndex),
+    handIndexes,
+  );
+
+  MeldAdditionResult? resolveTableMeldAddition(
+    MeldTarget target,
+    List<int> handIndexes,
   ) {
-    if (meldIndex < 0 || meldIndex >= currentPlayer.melds.length ||
+    if (!_canResolveTargetMeld(target) ||
         handIndexes.isEmpty) {
       return null;
     }
@@ -584,9 +679,7 @@ class Game {
     }
     final additions = indexes.map((index) => currentPlayer.hand[index]).toList();
     final result = RabinoRules.resolveAddCardsToMeld(
-      currentPlayer.melds[meldIndex],
-      additions,
-    );
+      players[target.ownerPlayerIndex].melds[target.meldIndex], additions);
     if (currentPlayer.hasOpened) return result;
     return MeldAdditionResult(
       result.alternatives
@@ -598,12 +691,18 @@ class Game {
   bool wouldRetrieveJokerBeforeOpening(
     int meldIndex,
     List<int> handIndexes,
+  ) => wouldRetrieveJokerBeforeOpeningFromTableMeld(
+    MeldTarget(ownerPlayerIndex: currentPlayerIndex, meldIndex: meldIndex),
+    handIndexes,
+  );
+
+  bool wouldRetrieveJokerBeforeOpeningFromTableMeld(
+    MeldTarget target,
+    List<int> handIndexes,
   ) {
     final player = currentPlayer;
-    if (player.hasOpened ||
-        meldIndex < 0 ||
-        meldIndex >= player.melds.length ||
-        handIndexes.isEmpty) {
+    if (player.hasOpened || !_canTargetTableMeld(target) ||
+        !_canResolveTargetMeld(target) || handIndexes.isEmpty) {
       return false;
     }
     final indexes = handIndexes.toList()..sort();
@@ -613,7 +712,7 @@ class Game {
     }
     final additions = indexes.map((index) => player.hand[index]).toList();
     return RabinoRules.resolveAddCardsToMeld(
-      player.melds[meldIndex],
+      players[target.ownerPlayerIndex].melds[target.meldIndex],
       additions,
     ).alternatives.any((alternative) => alternative.retrievedJokers.isNotEmpty);
   }
@@ -622,19 +721,26 @@ class Game {
     int meldIndex,
     List<int> handIndexes,
     MeldAdditionAlternative alternative,
+  ) => applyTableMeldAddition(
+    MeldTarget(ownerPlayerIndex: currentPlayerIndex, meldIndex: meldIndex),
+    handIndexes,
+    alternative,
+  );
+
+  bool applyTableMeldAddition(
+    MeldTarget target,
+    List<int> handIndexes,
+    MeldAdditionAlternative alternative,
   ) {
     if (phase != GamePhase.playing || !hasDrawnThisTurn) return false;
-    if (!currentPlayer.hasOpened && alternative.retrievedJokers.isNotEmpty) {
+    if (!_canTargetTableMeld(target) || !_canActOnTargetMeld(target)) return false;
+    final player = currentPlayer;
+    final owner = players[target.ownerPlayerIndex];
+    final meldIndex = target.meldIndex;
+    if (!player.hasOpened && alternative.retrievedJokers.isNotEmpty) {
       return false;
     }
-    if (!currentPlayer.hasOpened &&
-        (currentPlayer.openingState != OpeningState.inProgress ||
-            meldIndex < 0 ||
-            meldIndex >= currentPlayer.melds.length ||
-            !currentPlayer.isOpeningMeld(currentPlayer.melds[meldIndex]))) {
-      return false;
-    }
-    final resolved = resolveAddCardsToMeld(meldIndex, handIndexes);
+    final resolved = resolveTableMeldAddition(target, handIndexes);
     if (resolved == null) return false;
     final match = resolved.alternatives.where(
       (candidate) => _sameMeldAddition(candidate, alternative),
@@ -642,8 +748,7 @@ class Game {
     if (match.length != 1) return false;
 
     final indexes = handIndexes.toList()..sort();
-    final player = currentPlayer;
-    final meld = player.melds[meldIndex];
+    final meld = owner.melds[meldIndex];
     final pointsBefore = !player.hasOpened ? RabinoRules.meldPoints(meld) : null;
     if (!player.hasOpened && pointsBefore == null) return false;
     final updatedMeld = Meld(
@@ -686,9 +791,20 @@ class Game {
     int meldIndex,
     MeldAdditionResult result,
     bool before,
+  ) => selectTableMeldAdditionAlternative(
+    MeldTarget(ownerPlayerIndex: currentPlayerIndex, meldIndex: meldIndex),
+    result,
+    before,
+  );
+
+  MeldAdditionAlternative? selectTableMeldAdditionAlternative(
+    MeldTarget target,
+    MeldAdditionResult result,
+    bool before,
   ) {
-    if (meldIndex < 0 || meldIndex >= currentPlayer.melds.length) return null;
-    final existingIds = currentPlayer.melds[meldIndex].cards.map((card) => card.id).toSet();
+    if (!_canTargetTableMeld(target)) return null;
+    final existingIds = players[target.ownerPlayerIndex]
+        .melds[target.meldIndex].cards.map((card) => card.id).toSet();
     final matches = result.alternatives.where((alternative) {
       final retainedPositions = <int>[];
       for (int index = 0; index < alternative.cards.length; index++) {
@@ -703,6 +819,27 @@ class Game {
     }).toList();
     return matches.length == 1 ? matches.single : null;
   }
+
+  bool _canTargetTableMeld(MeldTarget target) =>
+      target.ownerPlayerIndex >= 0 &&
+      target.ownerPlayerIndex < players.length &&
+      players[target.ownerPlayerIndex].isParticipating &&
+      target.meldIndex >= 0 &&
+      target.meldIndex < players[target.ownerPlayerIndex].melds.length;
+
+  bool _canActOnTargetMeld(MeldTarget target) {
+    if (!_canTargetTableMeld(target)) return false;
+    final player = currentPlayer;
+    if (!player.isParticipating) return false;
+    if (player.hasOpened) return true;
+    return target.ownerPlayerIndex == currentPlayerIndex &&
+        player.openingState == OpeningState.inProgress &&
+        player.isOpeningMeld(player.melds[target.meldIndex]);
+  }
+
+  bool _canResolveTargetMeld(MeldTarget target) =>
+      _canTargetTableMeld(target) &&
+      (currentPlayer.hasOpened || target.ownerPlayerIndex == currentPlayerIndex);
 
   bool _sameMeldAddition(
     MeldAdditionAlternative first,

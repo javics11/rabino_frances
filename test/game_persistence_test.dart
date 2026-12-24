@@ -32,6 +32,55 @@ void main() {
     );
   });
 
+  test('cross-owner meld additions survive Save and Continue', () async {
+    SharedPreferences.setMockInitialValues({});
+    final game = Game(deck: Deck(), players: [Player('You'), Player('AI')])
+      ..currentPlayerIndex = 0
+      ..hasDrawnThisTurn = true;
+    game.players[0]
+      ..hasOpened = true
+      ..openingState = OpeningState.completed
+      ..hand.addAll([
+        const CardModel(id: 950, rank: 8, suit: SpanishSuit.espadas),
+        const CardModel(id: 954, rank: 2, suit: SpanishSuit.copas),
+      ]);
+    game.players[1].melds.add(Meld(cards: [
+      const CardModel(id: 951, rank: 7, suit: SpanishSuit.espadas),
+      const CardModel(id: 952, rank: 6, suit: SpanishSuit.espadas),
+      const CardModel(id: 953, rank: 5, suit: SpanishSuit.espadas),
+    ]));
+    final initialCardIds = [
+      ...game.deck.cards,
+      ...game.discardPile,
+      ...game.players.expand((player) => player.hand),
+      ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toSet();
+
+    final target = const MeldTarget(ownerPlayerIndex: 1, meldIndex: 0);
+    final service = GameService(game: game);
+    final result = service.resolveTableMeldAddition(target, [0]);
+    expect(result, isNotNull);
+    expect(service.applyTableMeldAddition(target, [0], result!.alternatives.single), isTrue);
+
+    const persistence = SharedPreferencesGamePersistence();
+    await persistence.saveGame(game);
+    final restored = await persistence.loadGame();
+
+    expect(restored, isNotNull);
+    expect(restored!.players[0].hand.map((card) => card.id), [954]);
+    expect(restored.players[0].melds, isEmpty);
+    expect(restored.players[1].melds.single.cards.map((card) => card.id), [950, 951, 952, 953]);
+    final allIds = [
+      ...restored.deck.cards,
+      ...restored.discardPile,
+      ...restored.players.expand((player) => player.hand),
+      ...restored.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toList();
+    expect(allIds.toSet().length, allIds.length);
+    expect(allIds.length, initialCardIds.length);
+    expect(allIds.toSet(), initialCardIds);
+  });
+
   test('legacy schema-v1 cards reconstruct physical deck identity', () async {
     SharedPreferences.setMockInitialValues({
       'unfinished_game_v1': jsonEncode({

@@ -6,6 +6,7 @@ import 'package:rabino_frances/models/game_state.dart';
 import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/models/meld.dart';
+import 'package:rabino_frances/rules/meld_search.dart';
 import 'package:rabino_frances/rules/rabino_rules.dart';
 import 'package:rabino_frances/services/ai_service.dart';
 
@@ -55,6 +56,33 @@ void main() {
     expect(players[2].hand, hasLength(1));
     expect(players[3].hand, hasLength(1));
     expect(game.discardPile, hasLength(1));
+  });
+
+  test('opened AI can draw a discard useful for another player meld', () {
+    final game = _aiGame(opened: true)..hasDrawnThisTurn = false;
+    final ownerMeld = Meld(cards: [
+      _card(900, 7, SpanishSuit.espadas),
+      _card(901, 6, SpanishSuit.espadas),
+      _card(902, 5, SpanishSuit.espadas),
+    ]);
+    final usefulDiscard = _card(903, 8, SpanishSuit.espadas);
+    final filler = _card(904, 2, SpanishSuit.copas);
+    final knownStockCard = _card(905, 9, SpanishSuit.oros);
+    game.players[0].melds.add(ownerMeld);
+    game.players[1].hand.add(filler);
+    game.discardPile.add(usefulDiscard);
+    _setStock(game, [knownStockCard]);
+    final expectedIds = _allCards(game).map((card) => card.id).toSet();
+
+    AiService(game: game).playTurn();
+
+    expect(game.currentPlayerIndex, 0);
+    expect(game.hasDrawnThisTurn, isFalse);
+    expect(game.discardPile, hasLength(1));
+    expect(game.deck.cards.map((card) => card.id), [905]);
+    final actualCards = _allCards(game);
+    expect(actualCards.map((card) => card.id).toSet(), expectedIds);
+    expect(actualCards, hasLength(expectedIds.length));
   });
 
   test('AI does nothing after match completion', () {
@@ -172,6 +200,122 @@ void main() {
     expect(allCardIds, hasLength(expectedCardIds.length));
     expect(allCardIds.toSet(), expectedCardIds);
     expect(allCardIds.toSet(), hasLength(allCardIds.length));
+  });
+
+  test('AI commits the searched Ace group opening and closes the round', () {
+    final game = _aiGame();
+    final ai = game.players[1];
+    ai.hand.addAll([
+      _card(1200, 13, SpanishSuit.bastos),
+      _card(1201, 13, SpanishSuit.copas),
+      _card(1202, 13, SpanishSuit.oros),
+      _card(1203, 1, SpanishSuit.espadas),
+      CardModel(id: 1204, isJoker: true, deck: CardDeck.red),
+      CardModel(id: 1205, isJoker: true, deck: CardDeck.blue),
+    ]);
+    final expectedIds = {...ai.hand.map((card) => card.id), 1206};
+    final search = MeldSearch.findOpening(ai.hand);
+    final stockCard = _card(1206, 8, SpanishSuit.bastos);
+    _setStock(game, [stockCard]);
+
+    expect(search.openingPossible, isTrue);
+    expect(search.totalPoints, 63);
+
+    AiService(game: game).playTurn();
+
+    expect(ai.hasOpened, isTrue);
+    expect(ai.openingPoints, search.totalPoints);
+    expect(ai.melds, hasLength(2));
+    final committedPoints = ai.melds.fold<int>(
+      0,
+      (total, meld) => total + RabinoRules.meldPoints(meld)!,
+    );
+    expect(committedPoints, search.totalPoints);
+    final aceGroup = ai.melds.singleWhere(
+      (meld) => meld.cards.any((card) => card.id == 1203),
+    );
+    expect(RabinoRules.groupMeldPoints(aceGroup), 33);
+    expect(aceGroup.jokerAssignments.keys.toSet(), {1204, 1205});
+    expect(aceGroup.jokerAssignments.values.map((assignment) => assignment.rank),
+        everyElement(1));
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.currentPlayerIndex, 1);
+    expect(game.matchHistory, hasLength(1));
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    expect(game.discardPile, [stockCard]);
+    expect(game.hasDrawnThisTurn, isTrue);
+
+    final cardIds = _allCards(game).map((card) => card.id).toList();
+    expect(cardIds, hasLength(expectedIds.length));
+    expect(cardIds.toSet(), expectedIds);
+    expect(cardIds.toSet(), hasLength(cardIds.length));
+  });
+
+  test('AI rotates normally after the same opening with a card left in hand', () {
+    final game = _aiGame();
+    final ai = game.players[1];
+    ai.hand.addAll([
+      _card(1220, 13, SpanishSuit.bastos),
+      _card(1221, 13, SpanishSuit.copas),
+      _card(1222, 13, SpanishSuit.oros),
+      _card(1223, 1, SpanishSuit.espadas),
+      CardModel(id: 1224, isJoker: true, deck: CardDeck.red),
+      CardModel(id: 1225, isJoker: true, deck: CardDeck.blue),
+      _card(1226, 2, SpanishSuit.copas),
+    ]);
+    final stockCard = _card(1227, 8, SpanishSuit.bastos);
+    final expectedIds = {...ai.hand.map((card) => card.id), stockCard.id};
+    _setStock(game, [stockCard]);
+
+    AiService(game: game).playTurn();
+
+    expect(ai.hasOpened, isTrue);
+    expect(ai.openingPoints, 63);
+    expect(ai.hand, hasLength(1));
+    expect(game.phase, GamePhase.playing);
+    expect(game.currentPlayerIndex, 0);
+    expect(game.matchHistory, isEmpty);
+    expect(game.hasDrawnThisTurn, isFalse);
+    expect(game.discardPile, hasLength(1));
+
+    final cardIds = _allCards(game).map((card) => card.id).toList();
+    expect(cardIds, hasLength(expectedIds.length));
+    expect(cardIds.toSet(), expectedIds);
+    expect(cardIds.toSet(), hasLength(cardIds.length));
+  });
+
+  test('model rejects a search arrangement with a mismatched point value', () {
+    final game = _aiGame()..hasDrawnThisTurn = true;
+    final ace = _card(1210, 1, SpanishSuit.oros);
+    final firstJoker = CardModel(id: 1211, isJoker: true);
+    final secondJoker = CardModel(id: 1212, isJoker: true);
+    game.currentPlayer.hand.addAll([ace, firstJoker, secondJoker]);
+    final beforeIds = game.currentPlayer.hand.map((card) => card.id).toList();
+
+    final result = game.createMeldWithArrangement(
+      [0, 1, 2],
+      Meld(
+        cards: [ace, firstJoker, secondJoker],
+        jokerAssignments: {
+          firstJoker.id: JokerAssignment(
+            jokerId: firstJoker.id,
+            rank: 2,
+            suit: SpanishSuit.oros,
+          ),
+          secondJoker.id: JokerAssignment(
+            jokerId: secondJoker.id,
+            rank: 3,
+            suit: SpanishSuit.oros,
+          ),
+        },
+      ),
+      selectedPoints: 33,
+    );
+
+    expect(result.success, isFalse);
+    expect(game.currentPlayer.hand.map((card) => card.id), beforeIds);
+    expect(game.currentPlayer.melds, isEmpty);
+    expect(game.currentPlayer.openingPoints, 0);
   });
 
   test('AI uses the legal Ace value when the discard enables 63 points', () {

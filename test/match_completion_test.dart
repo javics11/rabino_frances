@@ -67,6 +67,24 @@ void main() {
     expectFinished(game);
   });
 
+  test('extending another player meld with the final card finishes the match', () {
+    final game = openedGame();
+    game.players[1].melds.add(
+      Meld(cards: [card(24, 7), card(25, 6), card(26, 5)]),
+    );
+    game.currentPlayer.hand.add(card(27, 8));
+    final target = const MeldTarget(ownerPlayerIndex: 1, meldIndex: 0);
+    final result = game.resolveTableMeldAddition(target, [0]);
+    expect(result, isNotNull);
+
+    expect(
+      game.applyTableMeldAddition(target, [0], result!.alternatives.single),
+      isTrue,
+    );
+    expectFinished(game);
+    expect(game.players[1].melds.single.cards, hasLength(4));
+  });
+
   test('discarding the final card finishes without advancing the turn', () {
     final game = openedGame();
     game.currentPlayer.hand.add(card(30, 9));

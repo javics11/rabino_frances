@@ -96,7 +96,11 @@ class _GameScreenState extends State<GameScreen> {
   final GlobalKey playerMeldAreaKey = GlobalKey();
   final List<GlobalKey> playerMeldKeys = [];
   final List<List<GlobalKey>> playerMeldCardKeys = [];
+  final Map<int, GlobalKey> _meldAreaKeysByOwner = {};
+  final Map<int, List<GlobalKey>> _meldKeysByOwner = {};
+  final Map<int, List<List<GlobalKey>>> _meldCardKeysByOwner = {};
   int? hoveredMeldIndex;
+  int? hoveredMeldOwnerIndex;
   bool? hoveredMeldBefore;
   int? newMeldInsertionIndex;
   int? newMeldInsertionRow;
@@ -177,6 +181,7 @@ class _GameScreenState extends State<GameScreen> {
           ? MeldOrientation.horizontal
           : MeldOrientation.vertical;
       hoveredMeldIndex = null;
+      hoveredMeldOwnerIndex = null;
       hoveredMeldBefore = null;
       newMeldInsertionIndex = null;
       newMeldInsertionRow = null;
@@ -759,6 +764,7 @@ class _GameScreenState extends State<GameScreen> {
     setState(() {
       selectedCardIndexes.clear();
       hoveredMeldIndex = null;
+      hoveredMeldOwnerIndex = null;
       hoveredMeldBefore = null;
       newMeldInsertionIndex = null;
       newMeldInsertionRow = null;
@@ -771,6 +777,7 @@ class _GameScreenState extends State<GameScreen> {
     setState(() {
       selectedCardIndexes.clear();
       hoveredMeldIndex = null;
+      hoveredMeldOwnerIndex = null;
       hoveredMeldBefore = null;
       newMeldInsertionIndex = null;
       newMeldInsertionRow = null;
@@ -780,29 +787,29 @@ class _GameScreenState extends State<GameScreen> {
 
   void _updateHoveredMeld(Offset position) {
     if (_isLeaving || _isReplacingGame) return;
-    final dropResult = DragDropService.findDropTarget(
-      position: position,
-      discardPileKey: discardPileKey,
-      meldAreaKey: playerMeldAreaKey,
-      meldKeys: playerMeldKeys,
-      meldCardKeys: playerMeldCardKeys,
-    );
+    final dropResult = _findTableDropTarget(position);
 
     int? newHoveredMeldIndex;
+    int? newHoveredMeldOwnerIndex;
     bool? newHoveredMeldBefore;
     int? newMeldIndex;
     int? newMeldRow;
 
     if (dropResult.type == DropTargetType.existingMeld) {
       newHoveredMeldIndex = dropResult.meldIndex;
+      newHoveredMeldOwnerIndex = dropResult.ownerPlayerIndex;
       final meldRect = DragDropService.getGlobalRect(
-        playerMeldKeys[dropResult.meldIndex!],
+        _meldKeysForOwner(dropResult.ownerPlayerIndex ?? 0)
+            [dropResult.meldIndex!],
       );
       final handIndexes = _activeDragHandIndexes ?? selectedCardIndexes.toList();
       final additionResult = handIndexes.isEmpty
           ? null
-          : gameService.resolveAddCardsToMeld(
-              dropResult.meldIndex!,
+          : gameService.resolveTableMeldAddition(
+              MeldTarget(
+                ownerPlayerIndex: dropResult.ownerPlayerIndex ?? 0,
+                meldIndex: dropResult.meldIndex!,
+              ),
               handIndexes,
             );
       if (meldRect != null &&
@@ -820,11 +827,13 @@ class _GameScreenState extends State<GameScreen> {
     }
 
     if (hoveredMeldIndex != newHoveredMeldIndex ||
+        hoveredMeldOwnerIndex != newHoveredMeldOwnerIndex ||
         hoveredMeldBefore != newHoveredMeldBefore ||
         newMeldInsertionIndex != newMeldIndex ||
         newMeldInsertionRow != newMeldRow) {
       setState(() {
         hoveredMeldIndex = newHoveredMeldIndex;
+        hoveredMeldOwnerIndex = newHoveredMeldOwnerIndex;
         hoveredMeldBefore = newHoveredMeldBefore;
         newMeldInsertionIndex = newMeldIndex;
         newMeldInsertionRow = newMeldRow;
@@ -840,12 +849,83 @@ class _GameScreenState extends State<GameScreen> {
         newMeldInsertionRow != null) {
       setState(() {
         hoveredMeldIndex = null;
+        hoveredMeldOwnerIndex = null;
         hoveredMeldBefore = null;
         newMeldInsertionIndex = null;
         newMeldInsertionRow = null;
       });
     }
     _activeDragHandIndexes = null;
+  }
+
+  GlobalKey _areaKeyForOwner(int ownerIndex) =>
+      _meldAreaKeysByOwner.putIfAbsent(
+        ownerIndex,
+        () => ownerIndex == 0
+            ? playerMeldAreaKey
+            : ownerIndex == 1
+                ? aiMeldAreaKey
+                : GlobalKey(),
+      );
+
+  List<GlobalKey> _meldKeysForOwner(int ownerIndex) =>
+      _meldKeysByOwner.putIfAbsent(
+        ownerIndex,
+        () => ownerIndex == 0 ? playerMeldKeys : <GlobalKey>[],
+      );
+
+  List<List<GlobalKey>> _meldCardKeysForOwner(int ownerIndex) =>
+      _meldCardKeysByOwner.putIfAbsent(
+        ownerIndex,
+        () => ownerIndex == 0 ? playerMeldCardKeys : <List<GlobalKey>>[],
+      );
+
+  void _syncMeldTargetKeys(int ownerIndex) {
+    final melds = widget.game.players[ownerIndex].melds;
+    final meldKeys = _meldKeysForOwner(ownerIndex);
+    final cardKeys = _meldCardKeysForOwner(ownerIndex);
+    while (meldKeys.length < melds.length) {
+      meldKeys.add(GlobalKey());
+    }
+    while (meldKeys.length > melds.length) {
+      meldKeys.removeLast();
+    }
+    while (cardKeys.length < melds.length) {
+      cardKeys.add(<GlobalKey>[]);
+    }
+    while (cardKeys.length > melds.length) {
+      cardKeys.removeLast();
+    }
+    for (var index = 0; index < melds.length; index++) {
+      final keys = cardKeys[index];
+      while (keys.length < melds[index].cards.length) {
+        keys.add(GlobalKey());
+      }
+      while (keys.length > melds[index].cards.length) {
+        keys.removeLast();
+      }
+    }
+  }
+
+  DropResult _findTableDropTarget(Offset position) {
+    for (var ownerIndex = 0; ownerIndex < widget.game.players.length; ownerIndex++) {
+      final result = DragDropService.findDropTarget(
+        position: position,
+        discardPileKey: discardPileKey,
+        meldAreaKey: _areaKeyForOwner(ownerIndex),
+        meldKeys: _meldKeysForOwner(ownerIndex),
+        meldCardKeys: _meldCardKeysForOwner(ownerIndex),
+        ownerPlayerIndex: ownerIndex,
+      );
+      if (result.type == DropTargetType.discardPile ||
+          result.type == DropTargetType.existingMeld) {
+        return result;
+      }
+      if (result.type == DropTargetType.meldArea && ownerIndex == 0) {
+        return result;
+      }
+    }
+    return const DropResult.none();
   }
 
   void _showMeldRejection({MeldArrangementStatus? status}) {
@@ -894,37 +974,9 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
-  void _showMeldAdditionRejection(
-    int meldIndex,
-    List<int> handIndexes, {
-    MeldArrangementStatus? status,
-  }) {
-    if (!widget.game.hasDrawnThisTurn) {
-      _showDrawFirstWarning();
-      return;
-    }
-    if (widget.game.wouldRetrieveJokerBeforeOpening(meldIndex, handIndexes)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Completa primero tu apertura de 51 puntos para recuperar un Joker.',
-          ),
-        ),
-      );
-      return;
-    }
-    _showMeldRejection(status: status);
-  }
-
   bool get _openingIsIncomplete =>
       !widget.game.currentPlayer.hasOpened &&
       widget.game.currentPlayer.openingState == OpeningState.inProgress;
-
-  bool _isIneligibleOpeningMeld(int meldIndex) {
-    final player = widget.game.currentPlayer;
-    return !player.hasOpened &&
-        !player.isOpeningMeld(player.melds[meldIndex]);
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -937,33 +989,8 @@ class _GameScreenState extends State<GameScreen> {
     final player = widget.game.players.first;
     final aiPlayer = widget.game.players[1];
 
-    while (playerMeldKeys.length < player.melds.length) {
-      playerMeldKeys.add(GlobalKey());
-    }
-
-    while (playerMeldKeys.length > player.melds.length) {
-      playerMeldKeys.removeLast();
-    }
-
-    while (playerMeldCardKeys.length < player.melds.length) {
-      playerMeldCardKeys.add([]);
-    }
-
-    while (playerMeldCardKeys.length > player.melds.length) {
-      playerMeldCardKeys.removeLast();
-    }
-
-    for (int meldIndex = 0; meldIndex < player.melds.length; meldIndex++) {
-      final cardKeys = playerMeldCardKeys[meldIndex];
-      final cardCount = player.melds[meldIndex].cards.length;
-
-      while (cardKeys.length < cardCount) {
-        cardKeys.add(GlobalKey());
-      }
-
-      while (cardKeys.length > cardCount) {
-        cardKeys.removeLast();
-      }
+    for (var ownerIndex = 0; ownerIndex < widget.game.players.length; ownerIndex++) {
+      _syncMeldTargetKeys(ownerIndex);
     }
 
     return PopScope(
@@ -1117,7 +1144,15 @@ class _GameScreenState extends State<GameScreen> {
                             MeldAreaWidget(
                               key: const ValueKey('opponent-meld-area'),
                               areaKey: aiMeldAreaKey,
+                              meldKeys: _meldKeysForOwner(1),
+                              meldCardKeys: _meldCardKeysForOwner(1),
                               melds: aiPlayer.melds,
+                              hoveredMeldIndex: hoveredMeldOwnerIndex == 1
+                                  ? hoveredMeldIndex
+                                  : null,
+                              hoveredMeldBefore: hoveredMeldOwnerIndex == 1
+                                  ? hoveredMeldBefore
+                                  : null,
                               emptyText: 'Combinaciones de ${aiPlayer.name}',
                               orientation: meldOrientation,
                               geometry: opponentGeometry,
@@ -1126,6 +1161,8 @@ class _GameScreenState extends State<GameScreen> {
                               maxCardWidth: meldOrientation == MeldOrientation.vertical
                                   ? presentationGeometry.table.cardWidth
                                   : null,
+                              onMeldTapped: (meldIndex, position) =>
+                                  _handleHumanMeldTapForOwner(1, meldIndex, position),
                             ),
                       ),
                     ),
@@ -1194,8 +1231,12 @@ class _GameScreenState extends State<GameScreen> {
                     meldKeys: playerMeldKeys,
                     meldCardKeys: playerMeldCardKeys,
                     melds: player.melds,
-                    hoveredMeldIndex: hoveredMeldIndex,
-                    hoveredMeldBefore: hoveredMeldBefore,
+                    hoveredMeldIndex: hoveredMeldOwnerIndex == 0
+                        ? hoveredMeldIndex
+                        : null,
+                    hoveredMeldBefore: hoveredMeldOwnerIndex == 0
+                        ? hoveredMeldBefore
+                        : null,
                     newMeldInsertionIndex: newMeldInsertionIndex,
                     newMeldInsertionRow: newMeldInsertionRow,
                     emptyText: 'Combinaciones de ${player.name}',
@@ -1207,65 +1248,8 @@ class _GameScreenState extends State<GameScreen> {
                         ? presentationGeometry.table.cardWidth
                         : null,
 
-                    onMeldTapped: (meldIndex, position) {
-                      if (widget.game.currentPlayerIndex != 0 ||
-                          selectedCardIndexes.isEmpty) {
-                        return;
-                      }
-
-                      final result = gameService.resolveAddCardsToMeld(
-                        meldIndex,
-                        selectedCardIndexes.toList(),
-                      );
-                      if (result == null || !result.isValid) {
-                        _showMeldAdditionRejection(
-                          meldIndex,
-                          selectedCardIndexes.toList(),
-                        );
-                        return;
-                      }
-
-                      MeldAdditionAlternative? alternative;
-                      if (result.isUnique) {
-                        alternative = result.alternatives.single;
-                      } else {
-                        final meldRect = DragDropService.getGlobalRect(
-                          playerMeldKeys[meldIndex],
-                        );
-                        if (meldRect != null) {
-                          alternative =
-                              gameService.selectMeldAdditionAlternative(
-                            meldIndex,
-                            result,
-                            meldOrientation.isBefore(position, meldRect),
-                          );
-                        }
-                      }
-                      if (alternative == null) {
-                        _showMeldAdditionRejection(
-                          meldIndex,
-                          selectedCardIndexes.toList(),
-                        );
-                        return;
-                      }
-
-                      var success = false;
-                      setState(() {
-                        success = gameService.applyMeldAddition(
-                          meldIndex,
-                          selectedCardIndexes.toList(),
-                          alternative!,
-                        );
-
-                        if (success) selectedCardIndexes.clear();
-                      });
-                      if (!success) {
-                        _showMeldAdditionRejection(
-                          meldIndex,
-                          selectedCardIndexes.toList(),
-                        );
-                      }
-                    },
+                    onMeldTapped: (meldIndex, position) =>
+                        _handleHumanMeldTapForOwner(0, meldIndex, position),
                     onAreaTapped: (position) {
                       if (widget.game.currentPlayerIndex != 0 ||
                           selectedCardIndexes.isEmpty) {
@@ -1378,13 +1362,7 @@ class _GameScreenState extends State<GameScreen> {
                   handIndexes.add(index);
                 }
 
-                final dropResult = DragDropService.findDropTarget(
-                  position: position,
-                  discardPileKey: discardPileKey,
-                  meldAreaKey: playerMeldAreaKey,
-                  meldKeys: playerMeldKeys,
-                  meldCardKeys: playerMeldCardKeys,
-                );
+                final dropResult = _findTableDropTarget(position);
 
                 if (dropResult.type == DropTargetType.discardPile) {
                   if (draggedCards.length == 1 &&
@@ -1413,55 +1391,15 @@ class _GameScreenState extends State<GameScreen> {
                 }
 
                 if (dropResult.type == DropTargetType.existingMeld) {
+                  final ownerIndex = dropResult.ownerPlayerIndex ?? 0;
                   final meldIndex = dropResult.meldIndex!;
-                  if (_isIneligibleOpeningMeld(meldIndex)) {
-                    _showOpeningWarning(incompleteOpening: false);
-                    return;
-                  }
-                  final result = gameService.resolveAddCardsToMeld(
-                    meldIndex,
-                    handIndexes,
+                  _handleDraggedMeldAddition(
+                    ownerIndex, meldIndex, handIndexes, position,
                   );
-                  if (result == null || !result.isValid) {
-                    _showMeldAdditionRejection(meldIndex, handIndexes);
-                    return;
-                  }
-
-                  MeldAdditionAlternative? alternative;
-                  if (result.isUnique) {
-                    alternative = result.alternatives.single;
-                  } else if (!result.isUnique) {
-                    final meldRect = DragDropService.getGlobalRect(
-                      playerMeldKeys[meldIndex],
-                    );
-                    if (meldRect != null) {
-                      alternative = gameService.selectMeldAdditionAlternative(
-                        meldIndex,
-                        result,
-                        meldOrientation.isBefore(position, meldRect),
-                      );
-                    }
-                  }
-                  if (alternative == null) {
-                    _showMeldAdditionRejection(meldIndex, handIndexes);
-                    return;
-                  }
-
-                  var success = false;
-                  setState(() {
-                    success = gameService.applyMeldAddition(
-                      meldIndex,
-                      handIndexes,
-                      alternative!,
-                    );
-                    if (success) selectedCardIndexes.clear();
-                  });
-                  if (!success) {
-                    _showMeldAdditionRejection(meldIndex, handIndexes);
-                  }
                   return;
                 }
                 if (dropResult.type == DropTargetType.meldArea) {
+                  if (dropResult.ownerPlayerIndex != 0) return;
                   // The preview is only visual state. Use the final callback
                   // position as the source of truth for the committed index.
                   final insertionIndex =
@@ -1556,12 +1494,10 @@ class _GameScreenState extends State<GameScreen> {
 
     Widget meldArea({
       required String keyName,
+      required int ownerIndex,
       required List<Meld> melds,
       required String ownerName,
       required Rect region,
-      GlobalKey? areaKey,
-      List<GlobalKey>? meldKeys,
-      List<List<GlobalKey>>? meldCardKeys,
       bool interactive = false,
     }) {
       return Positioned.fromRect(
@@ -1569,9 +1505,9 @@ class _GameScreenState extends State<GameScreen> {
         child: LayoutBuilder(
           builder: (context, regionConstraints) => MeldAreaWidget(
             key: ValueKey(keyName),
-            areaKey: areaKey,
-            meldKeys: meldKeys,
-            meldCardKeys: meldCardKeys,
+            areaKey: _areaKeyForOwner(ownerIndex),
+            meldKeys: _meldKeysForOwner(ownerIndex),
+            meldCardKeys: _meldCardKeysForOwner(ownerIndex),
             melds: melds,
             emptyText: 'Combinaciones de $ownerName',
             orientation: meldOrientation,
@@ -1581,13 +1517,16 @@ class _GameScreenState extends State<GameScreen> {
             maxCardWidth: meldOrientation == MeldOrientation.vertical
                 ? presentation.table.cardWidth
                 : null,
-            hoveredMeldIndex: interactive ? hoveredMeldIndex : null,
-            hoveredMeldBefore: interactive ? hoveredMeldBefore : null,
+            hoveredMeldIndex: hoveredMeldOwnerIndex == ownerIndex
+                ? hoveredMeldIndex
+                : null,
+            hoveredMeldBefore: hoveredMeldOwnerIndex == ownerIndex
+                ? hoveredMeldBefore
+                : null,
             newMeldInsertionIndex: interactive ? newMeldInsertionIndex : null,
             newMeldInsertionRow: interactive ? newMeldInsertionRow : null,
-            onMeldTapped: interactive
-                ? (index, position) => _handleHumanMeldTap(index, position)
-                : null,
+            onMeldTapped: (index, position) =>
+                _handleHumanMeldTapForOwner(ownerIndex, index, position),
             onAreaTapped: interactive ? _handleHumanAreaTap : null,
           ),
         ),
@@ -1603,24 +1542,24 @@ class _GameScreenState extends State<GameScreen> {
         children: [
         meldArea(
           keyName: 'top-meld-area',
+          ownerIndex: 2,
           melds: top.melds,
           ownerName: top.name,
           region: board.topMeldRegion,
         ),
         meldArea(
           keyName: 'right-meld-area',
+          ownerIndex: 1,
           melds: right.melds,
           ownerName: right.name,
           region: board.rightMeldRegion,
         ),
         meldArea(
           keyName: 'human-meld-area',
+          ownerIndex: 0,
           melds: human.melds,
           ownerName: human.name,
           region: board.humanMeldRegion,
-          areaKey: playerMeldAreaKey,
-          meldKeys: playerMeldKeys,
-          meldCardKeys: playerMeldCardKeys,
           interactive: true,
         ),
         Positioned(
@@ -1811,12 +1750,10 @@ class _GameScreenState extends State<GameScreen> {
     // Shared four-player table scale and territory clipping.
     Widget meldArea({
       required String keyName,
+      required int ownerIndex,
       required List<Meld> melds,
       required String ownerName,
       required Rect region,
-      GlobalKey? areaKey,
-      List<GlobalKey>? meldKeys,
-      List<List<GlobalKey>>? meldCardKeys,
       bool interactive = false,
     }) {
       return Positioned.fromRect(
@@ -1824,9 +1761,9 @@ class _GameScreenState extends State<GameScreen> {
         child: LayoutBuilder(
           builder: (context, regionConstraints) => MeldAreaWidget(
             key: ValueKey(keyName),
-            areaKey: areaKey,
-            meldKeys: meldKeys,
-            meldCardKeys: meldCardKeys,
+            areaKey: _areaKeyForOwner(ownerIndex),
+            meldKeys: _meldKeysForOwner(ownerIndex),
+            meldCardKeys: _meldCardKeysForOwner(ownerIndex),
             melds: melds,
             emptyText: 'Combinaciones de $ownerName',
             orientation: meldOrientation,
@@ -1836,13 +1773,16 @@ class _GameScreenState extends State<GameScreen> {
             maxCardWidth: sharedTableGeometry.cardWidth,
             clipContent: true,
             lockCardWidth: true,
-            hoveredMeldIndex: interactive ? hoveredMeldIndex : null,
-            hoveredMeldBefore: interactive ? hoveredMeldBefore : null,
+            hoveredMeldIndex: hoveredMeldOwnerIndex == ownerIndex
+                ? hoveredMeldIndex
+                : null,
+            hoveredMeldBefore: hoveredMeldOwnerIndex == ownerIndex
+                ? hoveredMeldBefore
+                : null,
             newMeldInsertionIndex: interactive ? newMeldInsertionIndex : null,
             newMeldInsertionRow: interactive ? newMeldInsertionRow : null,
-            onMeldTapped: interactive
-                ? (index, position) => _handleHumanMeldTap(index, position)
-                : null,
+            onMeldTapped: (index, position) =>
+                _handleHumanMeldTapForOwner(ownerIndex, index, position),
             onAreaTapped: interactive ? _handleHumanAreaTap : null,
           ),
         ),
@@ -1858,30 +1798,31 @@ class _GameScreenState extends State<GameScreen> {
         children: [
           meldArea(
             keyName: 'top-meld-area',
+            ownerIndex: 2,
             melds: top.melds,
             ownerName: top.name,
             region: board.topMeldRegion,
           ),
           meldArea(
             keyName: 'right-meld-area',
+            ownerIndex: 1,
             melds: right.melds,
             ownerName: right.name,
             region: board.rightMeldRegion,
           ),
           meldArea(
             keyName: 'left-meld-area',
+            ownerIndex: 3,
             melds: left.melds,
             ownerName: left.name,
             region: board.leftMeldRegion!,
           ),
           meldArea(
             keyName: 'human-meld-area',
+            ownerIndex: 0,
             melds: human.melds,
             ownerName: human.name,
             region: board.humanMeldRegion,
-            areaKey: playerMeldAreaKey,
-            meldKeys: playerMeldKeys,
-            meldCardKeys: playerMeldCardKeys,
             interactive: true,
           ),
           Positioned.fromRect(
@@ -2184,23 +2125,57 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
-  void _handleHumanMeldTap(int meldIndex, Offset position) {
+  void _handleHumanMeldTapForOwner(
+    int ownerIndex,
+    int meldIndex,
+    Offset position,
+  ) {
     if (_isLeaving || _isReplacingGame) return;
     if (widget.game.currentPlayerIndex != 0 || selectedCardIndexes.isEmpty) {
       return;
     }
-    if (_isIneligibleOpeningMeld(meldIndex)) {
+    final actor = widget.game.currentPlayer;
+    if (!actor.hasOpened && ownerIndex != widget.game.currentPlayerIndex) {
+      _showCrossPlayerOpeningWarning();
+      return;
+    }
+    if (!actor.hasOpened &&
+        (actor.openingState != OpeningState.inProgress ||
+            !actor.isOpeningMeld(actor.melds[meldIndex]))) {
       _showOpeningWarning(incompleteOpening: false);
       return;
     }
-    final result = gameService.resolveAddCardsToMeld(
+    _applyCardsToMeld(
+      ownerIndex,
       meldIndex,
       selectedCardIndexes.toList(),
+      position,
     );
+  }
+
+  void _showCrossPlayerOpeningWarning() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Debes completar primero tu apertura de 51 puntos para añadir cartas a otras combinaciones.',
+        ),
+      ),
+    );
+  }
+
+  void _applyCardsToMeld(
+    int ownerIndex,
+    int meldIndex,
+    List<int> handIndexes,
+    Offset position,
+  ) {
+    final target = MeldTarget(ownerPlayerIndex: ownerIndex, meldIndex: meldIndex);
+    final result = gameService.resolveTableMeldAddition(target, handIndexes);
     if (result == null || !result.isValid) {
-      _showMeldAdditionRejection(
+      _showTableMeldAdditionRejection(
+        ownerIndex,
         meldIndex,
-        selectedCardIndexes.toList(),
+        handIndexes,
       );
       return;
     }
@@ -2208,37 +2183,62 @@ class _GameScreenState extends State<GameScreen> {
     if (result.isUnique) {
       alternative = result.alternatives.single;
     } else {
-      final rect = DragDropService.getGlobalRect(playerMeldKeys[meldIndex]);
+      final rect = DragDropService.getGlobalRect(
+        _meldKeysForOwner(ownerIndex)[meldIndex],
+      );
       if (rect != null) {
-        alternative = gameService.selectMeldAdditionAlternative(
-          meldIndex,
+        alternative = gameService.selectTableMeldAdditionAlternative(
+          target,
           result,
           meldOrientation.isBefore(position, rect),
         );
       }
     }
     if (alternative == null) {
-      _showMeldAdditionRejection(
+      _showTableMeldAdditionRejection(
+        ownerIndex,
         meldIndex,
-        selectedCardIndexes.toList(),
+        handIndexes,
       );
       return;
     }
     var success = false;
     setState(() {
-      success = gameService.applyMeldAddition(
-        meldIndex,
-        selectedCardIndexes.toList(),
-        alternative!,
-      );
+        success = gameService.applyTableMeldAddition(target, handIndexes, alternative!);
       if (success) selectedCardIndexes.clear();
     });
     if (!success) {
-      _showMeldAdditionRejection(
+      _showTableMeldAdditionRejection(
+        ownerIndex,
         meldIndex,
-        selectedCardIndexes.toList(),
+        handIndexes,
       );
     }
+  }
+
+  void _showTableMeldAdditionRejection(
+    int ownerIndex,
+    int meldIndex,
+    List<int> handIndexes,
+  ) {
+    if (!widget.game.hasDrawnThisTurn) {
+      _showDrawFirstWarning();
+      return;
+    }
+    if (widget.game.wouldRetrieveJokerBeforeOpeningFromTableMeld(
+      MeldTarget(ownerPlayerIndex: ownerIndex, meldIndex: meldIndex),
+      handIndexes,
+    )) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Completa primero tu apertura de 51 puntos para recuperar un Joker.',
+          ),
+        ),
+      );
+      return;
+    }
+    _showMeldRejection();
   }
 
   void _handleHumanAreaTap(Offset position) {
@@ -2263,6 +2263,26 @@ class _GameScreenState extends State<GameScreen> {
     if (!success) _showMeldRejection(status: failureStatus);
   }
 
+  void _handleDraggedMeldAddition(
+    int ownerIndex,
+    int meldIndex,
+    List<int> handIndexes,
+    Offset position,
+  ) {
+    final actor = widget.game.currentPlayer;
+    if (!actor.hasOpened && ownerIndex != widget.game.currentPlayerIndex) {
+      _showCrossPlayerOpeningWarning();
+      return;
+    }
+    if (!actor.hasOpened &&
+        (actor.openingState != OpeningState.inProgress ||
+            !actor.isOpeningMeld(actor.melds[meldIndex]))) {
+      _showOpeningWarning(incompleteOpening: false);
+      return;
+    }
+    _applyCardsToMeld(ownerIndex, meldIndex, handIndexes, position);
+  }
+
   void _handleHumanCardDropped(List<CardModel> draggedCards, Offset position) {
     if (_isLeaving || _isReplacingGame) return;
     if (widget.game.currentPlayerIndex != 0) return;
@@ -2274,13 +2294,7 @@ class _GameScreenState extends State<GameScreen> {
       if (index == -1) return;
       handIndexes.add(index);
     }
-    final result = DragDropService.findDropTarget(
-      position: position,
-      discardPileKey: discardPileKey,
-      meldAreaKey: playerMeldAreaKey,
-      meldKeys: playerMeldKeys,
-      meldCardKeys: playerMeldCardKeys,
-    );
+    final result = _findTableDropTarget(position);
     if (result.type == DropTargetType.discardPile) {
       if (draggedCards.length == 1 &&
           !widget.game.canDiscard() &&
@@ -2303,42 +2317,13 @@ class _GameScreenState extends State<GameScreen> {
       return;
     }
     if (result.type == DropTargetType.existingMeld) {
+      final ownerIndex = result.ownerPlayerIndex ?? 0;
       final meldIndex = result.meldIndex!;
-      if (_isIneligibleOpeningMeld(meldIndex)) {
-        _showOpeningWarning(incompleteOpening: false);
-        return;
-      }
-      final resolution = gameService.resolveAddCardsToMeld(meldIndex, handIndexes);
-      if (resolution == null || !resolution.isValid) {
-        _showMeldAdditionRejection(meldIndex, handIndexes);
-        return;
-      }
-      MeldAdditionAlternative? alternative;
-      if (resolution.isUnique) {
-        alternative = resolution.alternatives.single;
-      } else {
-        final rect = DragDropService.getGlobalRect(playerMeldKeys[meldIndex]);
-        if (rect != null) {
-          alternative = gameService.selectMeldAdditionAlternative(
-            meldIndex,
-            resolution,
-            meldOrientation.isBefore(position, rect),
-          );
-        }
-      }
-      if (alternative == null) {
-        _showMeldAdditionRejection(meldIndex, handIndexes);
-        return;
-      }
-      var success = false;
-      setState(() {
-        success = gameService.applyMeldAddition(meldIndex, handIndexes, alternative!);
-        if (success) selectedCardIndexes.clear();
-      });
-      if (!success) _showMeldAdditionRejection(meldIndex, handIndexes);
+      _handleDraggedMeldAddition(ownerIndex, meldIndex, handIndexes, position);
       return;
     }
     if (result.type == DropTargetType.meldArea) {
+      if (result.ownerPlayerIndex != 0) return;
       final insertionIndex =
           _horizontalMeldInsertionTarget(position)?.insertionIndex ??
           _newMeldIndexForPosition(position);

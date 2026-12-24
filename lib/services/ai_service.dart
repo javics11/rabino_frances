@@ -2,6 +2,7 @@ import 'dart:math';
 
 import '../models/game.dart';
 import '../models/game_state.dart';
+import '../models/meld.dart';
 import '../models/player.dart';
 import '../rules/meld_search.dart';
 import '../rules/rabino_rules.dart';
@@ -67,9 +68,12 @@ class AiService {
       }
     }
 
-    for (final meld in player.melds) {
-      if (RabinoRules.resolveAddCardsToMeld(meld, [discard]).isValid) {
-        return true;
+    for (final owner in game.players) {
+      if (!owner.isParticipating) continue;
+      for (final meld in owner.melds) {
+        if (RabinoRules.resolveAddCardsToMeld(meld, [discard]).isValid) {
+          return true;
+        }
       }
     }
     return false;
@@ -94,23 +98,14 @@ class AiService {
       }
       if (indexes.length != candidate.cards.length) return;
 
-      final cardsById = {
-        for (final card in player.hand) card.id: card,
-      };
-      final originalCardsAtIndexes = [
-        for (final index in indexes) player.hand[index],
-      ];
-      final orderedCandidateCards = [
-        for (final card in candidate.cards) cardsById[card.id]!,
-      ];
-      for (var position = 0; position < indexes.length; position++) {
-        player.hand[indexes[position]] = orderedCandidateCards[position];
-      }
-
-      if (!game.createMeld(indexes)) {
-        for (var position = 0; position < indexes.length; position++) {
-          player.hand[indexes[position]] = originalCardsAtIndexes[position];
-        }
+      if (!game.createMeldWithArrangement(
+        indexes,
+        Meld(
+          cards: candidate.cards,
+          jokerAssignments: candidate.jokerAssignments,
+        ),
+        selectedPoints: candidate.points,
+      ).success) {
         return;
       }
     }

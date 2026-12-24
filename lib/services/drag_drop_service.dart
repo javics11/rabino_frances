@@ -7,19 +7,22 @@ class DropResult {
   final int? meldIndex;
   final int? cardIndex;
   final int? insertionIndex;
+  final int? ownerPlayerIndex;
 
   const DropResult({
     required this.type,
     this.meldIndex,
     this.cardIndex,
     this.insertionIndex,
+    this.ownerPlayerIndex,
   });
 
   const DropResult.none()
     : type = DropTargetType.none,
       meldIndex = null,
       cardIndex = null,
-      insertionIndex = null;
+      insertionIndex = null,
+      ownerPlayerIndex = null;
 }
 
 class HorizontalMeldInsertionTarget {
@@ -125,6 +128,7 @@ class DragDropService {
     required GlobalKey meldAreaKey,
     required List<GlobalKey> meldKeys,
     required List<List<GlobalKey>> meldCardKeys,
+    int ownerPlayerIndex = 0,
   }) {
     final discardRect = getGlobalRect(discardPileKey);
 
@@ -151,6 +155,7 @@ class DragDropService {
               meldIndex: meldIndex,
               cardIndex: cardIndex,
               insertionIndex: insertionIndex,
+              ownerPlayerIndex: ownerPlayerIndex,
             );
           }
         }
@@ -179,7 +184,10 @@ class DragDropService {
             rightRect.bottom <= leftRect.top) {
           continue;
         }
-        return const DropResult(type: DropTargetType.meldArea);
+        return DropResult(
+          type: DropTargetType.meldArea,
+          ownerPlayerIndex: ownerPlayerIndex,
+        );
       }
     }
 
@@ -196,6 +204,7 @@ class DragDropService {
           type: DropTargetType.existingMeld,
           meldIndex: meldIndex,
           insertionIndex: isBeforeMeld ? 0 : meldCardKeys[meldIndex].length,
+          ownerPlayerIndex: ownerPlayerIndex,
         );
       }
     }
@@ -203,7 +212,10 @@ class DragDropService {
     final meldAreaRect = getGlobalRect(meldAreaKey);
 
     if (meldAreaRect != null && meldAreaRect.contains(position)) {
-      return const DropResult(type: DropTargetType.meldArea);
+      return DropResult(
+        type: DropTargetType.meldArea,
+        ownerPlayerIndex: ownerPlayerIndex,
+      );
     }
 
     return const DropResult.none();
