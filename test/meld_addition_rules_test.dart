@@ -20,6 +20,19 @@ MeldAdditionAlternative only(MeldAdditionResult result) {
   return result.alternatives.single;
 }
 
+void _expectMeldFixtureConservation(Game game, Set<int> expectedIds) {
+  final cardIds = [
+    ...game.deck.cards,
+    ...game.discardPile,
+    for (final player in game.players) ...player.hand,
+    for (final player in game.players)
+      for (final meld in player.melds) ...meld.cards,
+  ].map((card) => card.id).toList();
+  expect(cardIds, hasLength(expectedIds.length));
+  expect(cardIds.toSet(), expectedIds);
+  expect(cardIds.toSet(), hasLength(cardIds.length));
+}
+
 void main() {
   test('natural additions resolve as complete runs', () {
     final existing = run([c(1, 6), c(2, 5), c(3, 4)], {});
@@ -336,6 +349,195 @@ void main() {
     ));
     expect(retrieved.retrievedJokers.map((card) => card.id), [192]);
     expect(retrieved.cards.where((card) => !card.isJoker), hasLength(4));
+  });
+
+  test('group rejects a Joker suit already represented by a natural card', () {
+    final joker = j(195);
+    final meld = Meld(
+      cards: [
+        c(196, 7, SpanishSuit.oros),
+        c(197, 7, SpanishSuit.copas),
+        joker,
+      ],
+      jokerAssignments: {
+        joker.id: const JokerAssignment(
+          jokerId: 195,
+          rank: 7,
+          suit: SpanishSuit.oros,
+        ),
+      },
+    );
+
+    expect(RabinoRules.resolveGroupMeld(meld).isValid, isFalse);
+    expect(RabinoRules.groupMeldPoints(meld), isNull);
+  });
+
+  test('group rejects two Jokers assigned to the same represented suit', () {
+    final firstJoker = j(198);
+    final secondJoker = j(199);
+    final meld = Meld(
+      cards: [c(200, 7), c(201, 7, SpanishSuit.copas), firstJoker, secondJoker],
+      jokerAssignments: {
+        firstJoker.id: const JokerAssignment(
+          jokerId: 198,
+          rank: 7,
+          suit: SpanishSuit.oros,
+        ),
+        secondJoker.id: const JokerAssignment(
+          jokerId: 199,
+          rank: 7,
+          suit: SpanishSuit.oros,
+        ),
+      },
+    );
+
+    expect(RabinoRules.resolveGroupMeld(meld).isValid, isFalse);
+    expect(RabinoRules.groupMeldPoints(meld), isNull);
+  });
+
+  test('group accepts distinct fixed suits and intentionally unspecified suits', () {
+    final firstJoker = j(202);
+    final secondJoker = j(203);
+    final distinct = Meld(
+      cards: [c(204, 7), c(205, 7, SpanishSuit.copas), firstJoker, secondJoker],
+      jokerAssignments: {
+        firstJoker.id: const JokerAssignment(
+          jokerId: 202,
+          rank: 7,
+          suit: SpanishSuit.oros,
+        ),
+        secondJoker.id: const JokerAssignment(
+          jokerId: 203,
+          rank: 7,
+          suit: SpanishSuit.espadas,
+        ),
+      },
+    );
+    final unspecified = Meld(
+      cards: [c(206, 7), c(207, 7, SpanishSuit.copas), j(208), j(209)],
+      jokerAssignments: {
+        208: const JokerAssignment(jokerId: 208, rank: 7),
+        209: const JokerAssignment(jokerId: 209, rank: 7),
+      },
+    );
+
+    expect(RabinoRules.groupMeldPoints(distinct), 28);
+    expect(RabinoRules.resolveGroupMeld(unspecified).isValid, isTrue);
+    expect(RabinoRules.groupMeldPoints(unspecified), 28);
+    expect(
+      RabinoRules.resolveGroupMeld(unspecified).jokerAssignments.values
+          .every((assignment) => assignment.suit == null),
+      isTrue,
+    );
+  });
+
+  test('group extension retains fixed and unspecified Jokers until quartet completion', () {
+    final joker = j(210);
+    final ownerMeld = Meld(
+      cards: [
+        c(211, 7, SpanishSuit.bastos),
+        c(212, 7, SpanishSuit.copas),
+        joker,
+      ],
+      jokerAssignments: {
+        joker.id: const JokerAssignment(
+          jokerId: 210,
+          rank: 7,
+          suit: SpanishSuit.oros,
+        ),
+      },
+    );
+    final thirdSuit = c(213, 7, SpanishSuit.oros);
+    final fourthSuit = c(214, 7, SpanishSuit.espadas);
+    final deck = Deck()..cards.clear();
+    final game = Game(deck: deck, players: [Player('Human'), Player('AI')])
+      ..hasDrawnThisTurn = true;
+    game.players[0]
+      ..hasOpened = true
+      ..openingState = OpeningState.completed
+      ..hand.addAll([thirdSuit, fourthSuit]);
+    game.players[1].melds.add(ownerMeld);
+    final service = GameService(game: game);
+    final target = const MeldTarget(ownerPlayerIndex: 1, meldIndex: 0);
+    final expectedIds = {210, 211, 212, 213, 214};
+    final retainedResult = service.resolveTableMeldAddition(target, [0]);
+
+    expect(retainedResult, isNotNull);
+    expect(retainedResult!.alternatives, hasLength(1));
+    final retained = retainedResult.alternatives.single;
+    expect(retained.retrievedJokers, isEmpty);
+    expect(retained.cards.map((card) => card.id).toSet(), {210, 211, 212, 213});
+    expect(retained.jokerAssignments[210]!.suit, SpanishSuit.espadas);
+    expect(service.applyTableMeldAddition(target, [0], retained), isTrue);
+    expect(game.players[0].hand.map((card) => card.id), [214]);
+    _expectMeldFixtureConservation(game, expectedIds);
+
+    final completion = service.resolveTableMeldAddition(target, [0]);
+    expect(completion, isNotNull);
+    expect(completion!.alternatives, hasLength(1));
+    expect(completion.alternatives.single.retrievedJokers.map((card) => card.id), [210]);
+    expect(service.applyTableMeldAddition(target, [0], completion.alternatives.single), isTrue);
+    expect(game.players[1].melds.single.cards.map((card) => card.id).toSet(), {211, 212, 213, 214});
+    expect(game.players[1].melds.single.jokerAssignments, isEmpty);
+    expect(game.players[0].hand.map((card) => card.id), [210]);
+    _expectMeldFixtureConservation(game, expectedIds);
+  });
+
+  test('group extension preserves an unspecified Joker while a natural suit is added', () {
+    final existing = run([
+      c(215, 8, SpanishSuit.bastos),
+      c(216, 8, SpanishSuit.copas),
+      j(217),
+    ], {217: const JokerAssignment(jokerId: 217, rank: 8)});
+
+    final result = only(RabinoRules.resolveAddCardsToMeld(
+      existing,
+      [c(218, 8, SpanishSuit.oros)],
+    ));
+
+    expect(result.retrievedJokers, isEmpty);
+    expect(result.cards.map((card) => card.id).toSet(), {215, 216, 217, 218});
+    expect(result.jokerAssignments[217]!.suit, SpanishSuit.espadas);
+  });
+
+  test('group Jokers cannot be retrieved by reinterpreting additions as a run', () {
+    final fixedJokers = Meld(
+      cards: [c(220, 7, SpanishSuit.oros), j(221), j(222)],
+      jokerAssignments: {
+        221: const JokerAssignment(
+          jokerId: 221,
+          rank: 7,
+          suit: SpanishSuit.copas,
+        ),
+        222: const JokerAssignment(
+          jokerId: 222,
+          rank: 7,
+          suit: SpanishSuit.bastos,
+        ),
+      },
+    );
+    final unspecifiedJokers = run(
+      [c(223, 7, SpanishSuit.oros), j(224), j(225)],
+      {
+        224: const JokerAssignment(jokerId: 224, rank: 7),
+        225: const JokerAssignment(jokerId: 225, rank: 7),
+      },
+    );
+    final runCards = [
+      c(226, 8, SpanishSuit.oros),
+      c(227, 9, SpanishSuit.oros),
+    ];
+
+    expect(RabinoRules.resolveGroupMeld(fixedJokers).isValid, isTrue);
+    expect(RabinoRules.resolveGroupMeld(unspecifiedJokers).isValid, isTrue);
+    expect(
+      RabinoRules.resolveAddCardsToMeld(fixedJokers, runCards).alternatives,
+      isEmpty,
+    );
+    expect(
+      RabinoRules.resolveAddCardsToMeld(unspecifiedJokers, runCards).alternatives,
+      isEmpty,
+    );
   });
 
   test('Game preview retrieval remains pure', () {

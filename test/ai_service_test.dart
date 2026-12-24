@@ -13,9 +13,11 @@ import 'package:rabino_frances/services/ai_service.dart';
 CardModel _card(int id, int rank, SpanishSuit suit) =>
     CardModel(id: id, rank: rank, suit: suit);
 
-Game _aiGame({bool opened = false}) {
+Game _aiGame({bool opened = false, bool emptyStock = false}) {
   final players = [Player('You'), Player('AI')];
-  final game = Game(deck: Deck(), players: players)
+  final deck = Deck();
+  if (emptyStock) deck.cards.clear();
+  final game = Game(deck: deck, players: players)
     ..currentPlayerIndex = 1
     ..firstTurnOfRound = false;
   players[1]
@@ -36,6 +38,16 @@ List<CardModel> _allCards(Game game) => [
       ...game.players.expand((player) => player.hand),
       ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
     ];
+
+void _expectCardConservation(Game game, Set<int> expectedIds) {
+  final cards = _allCards(game);
+  final actualIds = cards.map((card) => card.id).toList();
+  expect(actualIds, hasLength(expectedIds.length));
+  expect(actualIds.toSet(), expectedIds);
+  expect(actualIds.toSet(), hasLength(actualIds.length));
+}
+
+Meld _naturalRun(List<CardModel> cards) => Meld(cards: cards);
 
 void main() {
   test('AI plays the current AI player only', () {
@@ -76,13 +88,15 @@ void main() {
 
     AiService(game: game).playTurn();
 
-    expect(game.currentPlayerIndex, 0);
-    expect(game.hasDrawnThisTurn, isFalse);
-    expect(game.discardPile, hasLength(1));
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.currentPlayerIndex, 1);
+    expect(game.hasDrawnThisTurn, isTrue);
+    expect(game.matchHistory, hasLength(1));
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    expect(game.players[0].melds.single.cards, contains(usefulDiscard));
+    expect(game.discardPile, [filler]);
     expect(game.deck.cards.map((card) => card.id), [905]);
-    final actualCards = _allCards(game);
-    expect(actualCards.map((card) => card.id).toSet(), expectedIds);
-    expect(actualCards, hasLength(expectedIds.length));
+    _expectCardConservation(game, expectedIds);
   });
 
   test('AI does nothing after match completion', () {
@@ -240,6 +254,7 @@ void main() {
         everyElement(1));
     expect(game.phase, GamePhase.readyForNextMatch);
     expect(game.currentPlayerIndex, 1);
+    expect(game.hasDrawnThisTurn, isTrue);
     expect(game.matchHistory, hasLength(1));
     expect(game.matchHistory.single.closingPlayerIndex, 1);
     expect(game.discardPile, [stockCard]);
@@ -285,7 +300,7 @@ void main() {
   });
 
   test('model rejects a search arrangement with a mismatched point value', () {
-    final game = _aiGame()..hasDrawnThisTurn = true;
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
     final ace = _card(1210, 1, SpanishSuit.oros);
     final firstJoker = CardModel(id: 1211, isJoker: true);
     final secondJoker = CardModel(id: 1212, isJoker: true);
@@ -442,21 +457,33 @@ void main() {
 
   test('already-opened AI takes a discard that creates a legal meld', () {
     final game = _aiGame(opened: true);
+    final five = _card(1080, 5, SpanishSuit.oros);
+    final six = _card(1081, 6, SpanishSuit.oros);
+    final filler = _card(1082, 2, SpanishSuit.bastos);
     game.currentPlayer.hand.addAll([
-      _card(1080, 5, SpanishSuit.oros),
-      _card(1081, 6, SpanishSuit.oros),
-      _card(1082, 2, SpanishSuit.bastos),
+      five,
+      six,
+      filler,
     ]);
-    game.discardPile.add(_card(1083, 7, SpanishSuit.oros));
+    final usefulDiscard = _card(1083, 7, SpanishSuit.oros);
+    game.discardPile.add(usefulDiscard);
     final stockCard = _card(1084, 11, SpanishSuit.espadas);
     _setStock(game, [stockCard]);
+    final expectedIds = {five.id, six.id, filler.id, usefulDiscard.id, stockCard.id};
 
     AiService(game: game).playTurn();
 
     expect(game.deck.cards, [stockCard]);
-    expect(game.currentPlayerIndex, 0);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.currentPlayerIndex, 1);
+    expect(game.hasDrawnThisTurn, isTrue);
+    expect(game.matchHistory, hasLength(1));
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
     expect(game.players[1].hasOpened, isTrue);
-    expect(_allCards(game).map((card) => card.id).toSet(), hasLength(5));
+    expect(game.players[1].melds.single.cards.map((card) => card.id).toSet(),
+        {five.id, six.id, usefulDiscard.id});
+    expect(game.discardPile, [filler]);
+    _expectCardConservation(game, expectedIds);
   });
 
   test('already-opened AI leaves a useless discard and draws stock', () {
@@ -496,12 +523,13 @@ void main() {
 
     expect(game.deck.cards, [stockCard]);
     expect(game.currentPlayerIndex, 0);
-    expect(game.players[1].melds.single.cards, hasLength(3));
+    expect(game.players[1].melds.single.cards, hasLength(4));
+    expect(game.players[1].melds.single.cards.map((card) => card.id), contains(1115));
     expect(_allCards(game).map((card) => card.id).toSet(), hasLength(7));
   });
 
   test('AI stops immediately when opening melds finish the round', () {
-    final game = _aiGame()
+    final game = _aiGame(emptyStock: true)
       ..hasDrawnThisTurn = true;
     game.currentPlayer.hand.addAll([
       _card(1100, 13, SpanishSuit.bastos),
@@ -520,5 +548,346 @@ void main() {
     expect(game.players[1].hand, isEmpty);
     expect(game.players[1].melds, hasLength(2));
     expect(game.currentPlayerIndex, 1);
+  });
+
+  test('opened AI creates a new meld and wins without discarding', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final meldCards = [
+      _card(1300, 5, SpanishSuit.oros),
+      _card(1301, 6, SpanishSuit.oros),
+      _card(1302, 7, SpanishSuit.oros),
+    ];
+    game.currentPlayer.hand.addAll(meldCards);
+    final expectedIds = meldCards.map((card) => card.id).toSet();
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].melds, hasLength(1));
+    expect(game.players[1].melds.single.cards.map((card) => card.id).toSet(),
+        expectedIds);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory, hasLength(1));
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    expect(game.discardPile, isEmpty);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI takes a useful discard and plays the resulting meld', () {
+    final game = _aiGame(opened: true);
+    final six = _card(1310, 6, SpanishSuit.espadas);
+    final seven = _card(1311, 7, SpanishSuit.espadas);
+    final filler = _card(1312, 2, SpanishSuit.copas);
+    final usefulDiscard = _card(1313, 8, SpanishSuit.espadas);
+    final stockCard = _card(1314, 10, SpanishSuit.bastos);
+    game.currentPlayer.hand.addAll([six, seven, filler]);
+    game.discardPile.add(usefulDiscard);
+    _setStock(game, [stockCard]);
+    final expectedIds = {six.id, seven.id, filler.id, usefulDiscard.id, stockCard.id};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].melds, hasLength(1));
+    expect(game.players[1].melds.single.cards.map((card) => card.id).toSet(),
+        {six.id, seven.id, usefulDiscard.id});
+    expect(game.deck.cards, [stockCard]);
+    expect(game.discardPile, [filler]);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI extends its own meld', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final meld = _naturalRun([
+      _card(1320, 7, SpanishSuit.oros),
+      _card(1321, 6, SpanishSuit.oros),
+      _card(1322, 5, SpanishSuit.oros),
+    ]);
+    final addedCard = _card(1323, 4, SpanishSuit.oros);
+    game.currentPlayer.melds.add(meld);
+    game.currentPlayer.hand.add(addedCard);
+    final expectedIds = {1320, 1321, 1322, 1323};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].melds.single.cards.map((card) => card.id),
+        contains(addedCard.id));
+    expect(game.players[1].hand, isEmpty);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI can extend one straight with multiple cards at once', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final meld = _naturalRun([
+      _card(1325, 7, SpanishSuit.espadas),
+      _card(1326, 6, SpanishSuit.espadas),
+      _card(1327, 5, SpanishSuit.espadas),
+    ]);
+    final additions = [
+      _card(1328, 4, SpanishSuit.espadas),
+      _card(1329, 3, SpanishSuit.espadas),
+    ];
+    game.players[0].melds.add(meld);
+    game.players[1].hand.addAll(additions);
+    final expectedIds = {1325, 1326, 1327, 1328, 1329};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[0].melds.single.cards, hasLength(5));
+    expect(game.players[0].melds.single.cards.map((card) => card.id).toSet(),
+        expectedIds);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI extends a human meld while preserving its owner', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final humanMeld = _naturalRun([
+      _card(1330, 7, SpanishSuit.bastos),
+      _card(1331, 6, SpanishSuit.bastos),
+      _card(1332, 5, SpanishSuit.bastos),
+    ]);
+    final addedCard = _card(1333, 4, SpanishSuit.bastos);
+    game.players[0].melds.add(humanMeld);
+    game.players[1].hand.add(addedCard);
+    final expectedIds = {1330, 1331, 1332, 1333};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[0].melds, hasLength(1));
+    expect(game.players[0].melds.single.cards.map((card) => card.id),
+        contains(addedCard.id));
+    expect(game.players[1].melds, isEmpty);
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI extends another AI player meld', () {
+    final players = [Player('You'), Player('AI 1'), Player('AI 2')];
+    players[1]
+      ..hasOpened = true
+      ..openingState = OpeningState.completed;
+    players[2]
+      ..hasOpened = true
+      ..openingState = OpeningState.completed
+      ..hand.add(_card(1343, 4, SpanishSuit.copas));
+    final deck = Deck()..cards.clear();
+    final game = Game(deck: deck, players: players)
+      ..currentPlayerIndex = 2
+      ..hasDrawnThisTurn = true
+      ..firstTurnOfRound = false;
+    players[1].melds.add(_naturalRun([
+      _card(1340, 7, SpanishSuit.copas),
+      _card(1341, 6, SpanishSuit.copas),
+      _card(1342, 5, SpanishSuit.copas),
+    ]));
+    final expectedIds = {1340, 1341, 1342, 1343};
+
+    AiService(game: game).playTurn();
+
+    expect(players[1].melds.single.cards.map((card) => card.id), contains(1343));
+    expect(players[2].melds, isEmpty);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory.single.closingPlayerIndex, 2);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI makes a table extension and a new meld in one turn', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final existing = _naturalRun([
+      _card(1350, 7, SpanishSuit.oros),
+      _card(1351, 6, SpanishSuit.oros),
+      _card(1352, 5, SpanishSuit.oros),
+    ]);
+    final addedCard = _card(1353, 4, SpanishSuit.oros);
+    final newMeldCards = [
+      _card(1354, 10, SpanishSuit.bastos),
+      _card(1355, 10, SpanishSuit.copas),
+      _card(1356, 10, SpanishSuit.espadas),
+    ];
+    game.currentPlayer.melds.add(existing);
+    game.currentPlayer.hand.addAll([addedCard, ...newMeldCards]);
+    final expectedIds = {1350, 1351, 1352, 1353, 1354, 1355, 1356};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].melds, hasLength(2));
+    expect(game.players[1].melds.first.cards.map((card) => card.id),
+        contains(addedCard.id));
+    expect(game.players[1].melds.last.cards.map((card) => card.id).toSet(),
+        newMeldCards.map((card) => card.id).toSet());
+    expect(game.phase, GamePhase.readyForNextMatch);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('recovered Joker is reused in a new legal meld', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final sourceJoker = CardModel(id: 1363, isJoker: true);
+    final sourceGroup = Meld(
+      cards: [
+        _card(1360, 10, SpanishSuit.bastos),
+        _card(1361, 10, SpanishSuit.copas),
+        _card(1362, 10, SpanishSuit.oros),
+        sourceJoker,
+      ],
+      jokerAssignments: {
+        sourceJoker.id: const JokerAssignment(
+          jokerId: 1363,
+          rank: 10,
+          suit: SpanishSuit.espadas,
+        ),
+      },
+    );
+    final replacement = _card(1364, 10, SpanishSuit.espadas);
+    final pair = [
+      _card(1365, 9, SpanishSuit.bastos),
+      _card(1366, 9, SpanishSuit.copas),
+    ];
+    game.players[0].melds.add(sourceGroup);
+    game.players[1].hand.addAll([replacement, ...pair]);
+    final expectedIds = {1360, 1361, 1362, 1363, 1364, 1365, 1366};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[0].melds.single.cards, isNot(contains(sourceJoker)));
+    final reusedJokerMeld = game.players[1].melds.single;
+    expect(reusedJokerMeld.cards.map((card) => card.id).toSet(),
+        {1363, 1365, 1366});
+    expect(reusedJokerMeld.jokerAssignments[1363]!.rank, 9);
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('recovered Joker can extend another existing meld', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final sourceJoker = CardModel(id: 1373, isJoker: true);
+    game.players[0].melds.add(Meld(
+      cards: [
+        _card(1370, 10, SpanishSuit.bastos),
+        _card(1371, 10, SpanishSuit.copas),
+        _card(1372, 10, SpanishSuit.oros),
+        sourceJoker,
+      ],
+      jokerAssignments: {
+        sourceJoker.id: const JokerAssignment(
+          jokerId: 1373,
+          rank: 10,
+          suit: SpanishSuit.espadas,
+        ),
+      },
+    ));
+    final targetRun = _naturalRun([
+      _card(1374, 5, SpanishSuit.espadas),
+      _card(1375, 4, SpanishSuit.espadas),
+      _card(1376, 3, SpanishSuit.espadas),
+    ]);
+    game.players[0].melds.add(targetRun);
+    final replacement = _card(1377, 10, SpanishSuit.espadas);
+    game.players[1].hand.add(replacement);
+    final expectedIds = {1370, 1371, 1372, 1373, 1374, 1375, 1376, 1377};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[0].melds[0].cards, isNot(contains(sourceJoker)));
+    expect(game.players[0].melds[1].cards, contains(sourceJoker));
+    expect(game.players[0].melds[1].jokerAssignments[sourceJoker.id]!.rank, 2);
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('recovered Joker with no legal table use is conserved', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final sourceJoker = CardModel(id: 1383, isJoker: true);
+    game.players[0].melds.add(Meld(
+      cards: [
+        _card(1380, 10, SpanishSuit.bastos),
+        _card(1381, 10, SpanishSuit.copas),
+        _card(1382, 10, SpanishSuit.oros),
+        sourceJoker,
+      ],
+      jokerAssignments: {
+        sourceJoker.id: const JokerAssignment(
+          jokerId: 1383,
+          rank: 10,
+          suit: SpanishSuit.espadas,
+        ),
+      },
+    ));
+    final replacement = _card(1384, 10, SpanishSuit.espadas);
+    game.players[1].hand.add(replacement);
+    final expectedIds = {1380, 1381, 1382, 1383, 1384};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[0].melds.single.cards, isNot(contains(sourceJoker)));
+    expect(game.players[0].melds.single.cards, contains(replacement));
+    expect(game.discardPile, [sourceJoker]);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('AI cannot extend another player meld before opening', () {
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    final joker = CardModel(id: 1393, isJoker: true);
+    final humanMeld = Meld(
+      cards: [
+        _card(1390, 10, SpanishSuit.bastos),
+        _card(1391, 10, SpanishSuit.copas),
+        _card(1392, 10, SpanishSuit.oros),
+        joker,
+      ],
+      jokerAssignments: {
+        joker.id: const JokerAssignment(
+          jokerId: 1393,
+          rank: 10,
+          suit: SpanishSuit.espadas,
+        ),
+      },
+    );
+    game.players[0].melds.add(humanMeld);
+    game.players[1].hand.addAll([
+      _card(1394, 10, SpanishSuit.espadas),
+      _card(1395, 2, SpanishSuit.copas),
+    ]);
+    final tableIds = game.players[0].melds.single.cards.map((card) => card.id).toList();
+    final jokerAssignments = Map<int, JokerAssignment>.of(humanMeld.jokerAssignments);
+    final expectedIds = {1390, 1391, 1392, 1393, 1394, 1395};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].hasOpened, isFalse);
+    expect(game.players[0].melds.single.cards.map((card) => card.id), tableIds);
+    expect(game.players[0].melds.single.jokerAssignments, jokerAssignments);
+    expect(game.phase, GamePhase.playing);
+    expect(game.currentPlayerIndex, 0);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('AI stops when no meld placement exists and rotates normally', () {
+    final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+    final existing = _naturalRun([
+      _card(1400, 7, SpanishSuit.espadas),
+      _card(1401, 6, SpanishSuit.espadas),
+      _card(1402, 5, SpanishSuit.espadas),
+    ]);
+    game.players[0].melds.add(existing);
+    game.players[1].hand.addAll([
+      _card(1403, 2, SpanishSuit.copas),
+      _card(1404, 10, SpanishSuit.bastos),
+    ]);
+    final expectedIds = {1400, 1401, 1402, 1403, 1404};
+
+    AiService(game: game).playTurn();
+
+    expect(game.phase, GamePhase.playing);
+    expect(game.currentPlayerIndex, 0);
+    expect(game.hasDrawnThisTurn, isFalse);
+    expect(game.players[1].hand, hasLength(1));
+    expect(game.players[0].melds.single.cards.map((card) => card.id),
+        [1400, 1401, 1402]);
+    _expectCardConservation(game, expectedIds);
   });
 }

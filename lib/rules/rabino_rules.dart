@@ -152,6 +152,11 @@ class RabinoRules {
     List<CardModel> additions,
   ) {
     if (additions.isEmpty) return const MeldAdditionResult([]);
+    final existingIsGroup = resolveGroupMeld(existing).isValid;
+    final existingIsRun = resolveRunMeld(existing).isValid;
+    if (!existingIsGroup && !existingIsRun) {
+      return const MeldAdditionResult([]);
+    }
     final existingJokers = existing.cards
         .where((card) => card.isJoker && existing.jokerAssignments.containsKey(card.id))
         .toList();
@@ -175,18 +180,44 @@ class RabinoRules {
       final pool = [...retained, ...additions];
       if (pool.length < 3) continue;
 
-      final group = resolveMeld(
-        Meld(cards: pool),
-        existingAssignments: retainedAssignments,
-      );
-      if (group.type == RabinoMeldValidation.validGroup) {
-        _addAlternative(results, MeldAdditionAlternative(
-          cards: List.of(pool),
-          jokerAssignments: group.jokerAssignments,
-          retrievedJokers: retrieved,
-        ));
+      if (existingIsGroup) {
+        final groupAssignments = Map<int, JokerAssignment>.of(retainedAssignments);
+        for (final joker in retained.where((card) => card.isJoker)) {
+          final assignment = groupAssignments[joker.id];
+          if (assignment != null &&
+              assignment.suit != null &&
+              additions.any((card) =>
+                  !card.isJoker &&
+                  card.rank == assignment.rank &&
+                  card.suit == assignment.suit)) {
+            groupAssignments[joker.id] = JokerAssignment(
+              jokerId: joker.id,
+              rank: assignment.rank,
+            );
+          }
+        }
+        final group = resolveMeld(
+          Meld(cards: pool),
+          existingAssignments: groupAssignments,
+        );
+        if (group.type == RabinoMeldValidation.validGroup &&
+            (retrieved.isEmpty ||
+                (pool.length == SpanishSuit.values.length &&
+                    pool.every((card) => !card.isJoker) &&
+                    pool.map((card) => card.suit).toSet().length ==
+                        SpanishSuit.values.length))) {
+          _addAlternative(results, MeldAdditionAlternative(
+            cards: List.of(pool),
+            jokerAssignments: group.jokerAssignments,
+            retrievedJokers: retrieved,
+          ));
+        }
+        // An existing group must never be split and reinterpreted as a run.
+        // Likewise, a run is extended only by the run path below.
         continue;
       }
+
+      if (!existingIsRun) continue;
 
       final natural = pool.where((card) => !card.isJoker).toList();
       final suit = natural.isEmpty ? null : natural.first.suit;
@@ -644,14 +675,19 @@ class RabinoRules {
     final missing = SpanishSuit.values.where((suit) => !suits.contains(suit)).toList();
     final jokerCards = cards.where((card) => card.isJoker).toList();
     final result = <int, JokerAssignment>{};
-    final fixedSuits = fixed.values
-        .where((assignment) => assignment.suit != null)
-        .map((assignment) => assignment.suit)
-        .toSet();
-    final unresolvedSuits = missing.where((suit) => !fixedSuits.contains(suit)).toList();
+    final fixedSuits = <SpanishSuit>{};
     for (final card in jokerCards) {
       final old = fixed[card.id];
       if (old != null && old.rank != rank) return null;
+      final assignedSuit = old?.suit;
+      if (assignedSuit != null &&
+          (suits.contains(assignedSuit) || !fixedSuits.add(assignedSuit))) {
+        return null;
+      }
+    }
+    final unresolvedSuits = missing.where((suit) => !fixedSuits.contains(suit)).toList();
+    for (final card in jokerCards) {
+      final old = fixed[card.id];
       final suit = old?.suit ??
           (unresolvedSuits.length == 1 ? unresolvedSuits.single : null);
       result[card.id] = JokerAssignment(jokerId: card.id, rank: rank, suit: suit);
