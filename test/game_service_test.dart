@@ -15,6 +15,17 @@ void main() {
   CardModel testCard(int id, int rank) =>
       CardModel(id: id, rank: rank, suit: SpanishSuit.bastos);
 
+  void addOpeningPotential(Game game) {
+    game.currentPlayer.hand.addAll([
+      const CardModel(id: 9001, rank: 13, suit: SpanishSuit.bastos),
+      const CardModel(id: 9002, rank: 13, suit: SpanishSuit.copas),
+      const CardModel(id: 9003, rank: 13, suit: SpanishSuit.oros),
+      const CardModel(id: 9004, rank: 7, suit: SpanishSuit.bastos),
+      const CardModel(id: 9005, rank: 7, suit: SpanishSuit.copas),
+      const CardModel(id: 9006, rank: 7, suit: SpanishSuit.oros),
+    ]);
+  }
+
   late Game game;
   late GameService gameService;
 
@@ -154,6 +165,7 @@ void main() {
   });
 
   test('discard pickup captures the pre-pickup opening baseline', () {
+    addOpeningPotential(game);
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.firstTurnOfRound = false;
@@ -179,6 +191,7 @@ void main() {
   });
 
   test('discard pickup can be cancelled before the first opening meld', () {
+    addOpeningPotential(game);
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.firstTurnOfRound = false;
@@ -198,6 +211,7 @@ void main() {
   });
 
   test('discard pickup keeps an incomplete opening from ending the turn', () {
+    addOpeningPotential(game);
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.firstTurnOfRound = false;
@@ -210,7 +224,7 @@ void main() {
       testCard(954, 8),
       testCard(955, 9),
     ]);
-    expect(gameService.createMeld([1, 2, 3]), isTrue);
+    expect(gameService.createMeld([7, 8, 9]), isTrue);
     expect(game.currentPlayer.openingState, OpeningState.inProgress);
     expect(game.currentPlayer.hasOpened, isFalse);
     expect(game.currentPlayer.openingPoints, 24);
@@ -220,6 +234,7 @@ void main() {
   });
 
   test('undoing an opening meld after discard pickup keeps opening mandatory', () {
+    addOpeningPotential(game);
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.firstTurnOfRound = false;
@@ -232,7 +247,7 @@ void main() {
       testCard(959, 8),
       testCard(960, 9),
     ]);
-    expect(gameService.createMeld([1, 2, 3]), isTrue);
+    expect(gameService.createMeld([7, 8, 9]), isTrue);
     expect(game.currentPlayer.openingState, OpeningState.inProgress);
     expect(gameService.undo(), isTrue);
     expect(game.currentPlayer.melds, isEmpty);
@@ -270,6 +285,7 @@ void main() {
   });
 
   test('discard pickup opening completes at exactly 51 points', () {
+    addOpeningPotential(game);
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.firstTurnOfRound = false;
@@ -284,7 +300,7 @@ void main() {
       testCard(965, 13),
       testCard(966, 1),
     ]);
-    expect(gameService.createMeld([1, 2, 3, 4, 5]), isTrue);
+    expect(gameService.createMeld([7, 8, 9, 10, 11]), isTrue);
     expect(game.currentPlayer.openingPoints, 51);
     expect(game.currentPlayer.openingState, OpeningState.completed);
     expect(game.currentPlayer.hasOpened, isTrue);
@@ -352,6 +368,7 @@ void main() {
   });
 
   test('cancel after discard pickup restores the pre-pickup state', () {
+    addOpeningPotential(game);
     game.currentPlayer.hasOpened = false;
     game.currentPlayer.openingState = OpeningState.notStarted;
     game.firstTurnOfRound = false;
@@ -730,6 +747,9 @@ void main() {
 
   test('Drawing from the discard pile moves the top card to the hand', () {
     game.firstTurnOfRound = false;
+    game.currentPlayer.hasOpened = false;
+    game.currentPlayer.openingState = OpeningState.notStarted;
+    addOpeningPotential(game);
 
     final card = game.deck.cards.removeLast();
     game.discardPile.add(card);

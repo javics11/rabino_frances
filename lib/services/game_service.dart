@@ -9,6 +9,7 @@ class GameService {
   final Game game;
   final void Function()? onChanged;
   final List<Game> _undoHistory = [];
+  DiscardPickupResult? lastDiscardPickupResult;
 
   GameService({required this.game, this.onChanged});
 
@@ -88,15 +89,18 @@ class GameService {
 
   bool drawFromDiscard() {
     if (!game.canDraw()) {
+      lastDiscardPickupResult = DiscardPickupResult.drawNotAllowed;
       return false;
     }
-
     if (game.discardPile.isEmpty) {
+      lastDiscardPickupResult = DiscardPickupResult.discardEmpty;
       return false;
     }
 
     final snapshot = game.deepCopy();
-    game.drawFromDiscard();
+    final result = game.tryDrawFromDiscard();
+    lastDiscardPickupResult = result;
+    if (result != DiscardPickupResult.pickedUp) return false;
     _record(snapshot);
     onChanged?.call();
 

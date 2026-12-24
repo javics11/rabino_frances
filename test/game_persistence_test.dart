@@ -301,6 +301,14 @@ void main() {
       deck: Deck(),
       players: [Player('You'), Player('Evaristo')],
     )..firstTurnOfRound = false;
+    game.currentPlayer.hand.addAll([
+      const CardModel(id: 720, rank: 13, suit: SpanishSuit.bastos),
+      const CardModel(id: 721, rank: 13, suit: SpanishSuit.copas),
+      const CardModel(id: 722, rank: 13, suit: SpanishSuit.oros),
+      const CardModel(id: 723, rank: 7, suit: SpanishSuit.bastos),
+      const CardModel(id: 724, rank: 7, suit: SpanishSuit.copas),
+      const CardModel(id: 725, rank: 7, suit: SpanishSuit.oros),
+    ]);
     final pickedUp = const CardModel(
       id: 710,
       rank: 7,
@@ -328,7 +336,10 @@ void main() {
     final restoredService = GameService(game: restored);
     expect(restoredService.canCancelOpening(), isTrue);
     expect(restoredService.cancelOpening(), isTrue);
-    expect(restored.currentPlayer.hand, isEmpty);
+    expect(
+      restored.currentPlayer.hand.map((card) => card.id),
+      [720, 721, 722, 723, 724, 725],
+    );
     expect(restored.discardPile.map((card) => card.id), [711, 710]);
     expect(restored.hasDrawnThisTurn, isFalse);
     expect(restored.canDraw(), isTrue);

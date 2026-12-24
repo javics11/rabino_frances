@@ -786,6 +786,16 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
+  void _showDiscardOpeningRequiredWarning() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'No puedes recoger el descarte porque no alcanzas los 51 puntos para abrir.',
+        ),
+      ),
+    );
+  }
+
   void _showOpeningWarning({required bool incompleteOpening}) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -2342,7 +2352,11 @@ class _GameScreenState extends State<GameScreen> {
           if (selectedCardIndexes.isEmpty &&
               widget.game.currentPlayerIndex == 0 &&
               widget.game.canDraw()) {
-            gameService.drawFromDiscard();
+            if (!gameService.drawFromDiscard() &&
+                gameService.lastDiscardPickupResult ==
+                    DiscardPickupResult.openingUnavailable) {
+              _showDiscardOpeningRequiredWarning();
+            }
           } else if (selectedCardIndexes.isEmpty &&
               widget.game.currentPlayerIndex == 0 &&
               !widget.game.canDraw() &&
@@ -2352,6 +2366,7 @@ class _GameScreenState extends State<GameScreen> {
         });
       },
       child: Container(
+        key: const ValueKey('discard-pile-hit-area'),
         width: geometry.cardFootprintWidth,
         height: geometry.cardHeight,
         decoration: BoxDecoration(

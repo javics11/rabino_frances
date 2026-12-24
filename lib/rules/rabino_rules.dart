@@ -504,6 +504,69 @@ class RabinoRules {
     return const RabinoMeldValidationResult(RabinoMeldValidation.invalid);
   }
 
+  /// Resolves a meld specifically as a group, even when the same cards could
+  /// also form a run. This lets callers compare both legal interpretations.
+  static RabinoMeldValidationResult resolveGroupMeld(
+    Meld meld, {
+    Map<int, JokerAssignment>? existingAssignments,
+  }) {
+    final assignments = _resolveGroup(
+      meld.cards,
+      existingAssignments ?? meld.jokerAssignments,
+    );
+    if (assignments == null) {
+      return const RabinoMeldValidationResult(RabinoMeldValidation.invalid);
+    }
+    return RabinoMeldValidationResult(
+      RabinoMeldValidation.validGroup,
+      jokerAssignments: assignments,
+    );
+  }
+
+  /// Resolves a meld specifically as a run, even when the cards also form a
+  /// legal group.
+  static RabinoMeldValidationResult resolveRunMeld(
+    Meld meld, {
+    Map<int, JokerAssignment>? existingAssignments,
+  }) {
+    final assignments = _resolveRun(
+      meld.cards,
+      existingAssignments ?? meld.jokerAssignments,
+    );
+    if (assignments == null) {
+      return const RabinoMeldValidationResult(RabinoMeldValidation.invalid);
+    }
+    return RabinoMeldValidationResult(
+      RabinoMeldValidation.validRun,
+      jokerAssignments: assignments,
+    );
+  }
+
+  /// Returns contextual points for a group interpretation of [meld].
+  static int? groupMeldPoints(Meld meld) {
+    final resolved = resolveGroupMeld(
+      meld,
+      existingAssignments: meld.jokerAssignments,
+    );
+    if (!resolved.isValid) return null;
+    final naturals = meld.cards.where((card) => !card.isJoker).toList();
+    if (naturals.isEmpty || naturals.first.rank == null) return null;
+    if (meld.jokerAssignments.length !=
+        meld.cards.where((card) => card.isJoker).length) {
+      return null;
+    }
+    for (final joker in meld.cards.where((card) => card.isJoker)) {
+      final supplied = meld.jokerAssignments[joker.id];
+      final expected = resolved.jokerAssignments[joker.id];
+      if (supplied == null || expected == null ||
+          supplied.rank != expected.rank || supplied.suit != expected.suit) {
+        return null;
+      }
+    }
+    final rank = naturals.first.rank!;
+    return meld.cards.length * _rankPoints(rank, aceHigh: rank == 1);
+  }
+
   static Map<int, JokerAssignment>? _resolveRun(
     List<CardModel> cards,
     Map<int, JokerAssignment> fixed,

@@ -6,6 +6,14 @@ import 'opening_attempt_snapshot.dart';
 import 'game_state.dart';
 import 'dealer_selection.dart';
 import '../rules/rabino_rules.dart';
+import '../rules/meld_search.dart';
+
+enum DiscardPickupResult {
+  pickedUp,
+  drawNotAllowed,
+  discardEmpty,
+  openingUnavailable,
+}
 
 class MeldCreationResult {
   final MeldArrangementStatus status;
@@ -309,9 +317,20 @@ class Game {
     return true;
   }
 
-  void drawFromDiscard() {
-    if (!canDraw() || discardPile.isEmpty) {
-      return;
+  bool canDrawFromDiscard() {
+    if (!canDraw() || discardPile.isEmpty) return false;
+    if (currentPlayer.hasOpened) return true;
+    return MeldSearch.findOpening([
+      ...currentPlayer.hand,
+      discardPile.last,
+    ]).openingPossible == true;
+  }
+
+  DiscardPickupResult tryDrawFromDiscard() {
+    if (!canDraw()) return DiscardPickupResult.drawNotAllowed;
+    if (discardPile.isEmpty) return DiscardPickupResult.discardEmpty;
+    if (!currentPlayer.hasOpened && !canDrawFromDiscard()) {
+      return DiscardPickupResult.openingUnavailable;
     }
 
     final pickedUp = discardPile.last;
@@ -325,6 +344,11 @@ class Game {
     currentPlayer.hand.add(discardPile.removeLast());
 
     hasDrawnThisTurn = true;
+    return DiscardPickupResult.pickedUp;
+  }
+
+  void drawFromDiscard() {
+    tryDrawFromDiscard();
   }
 
   void discardCard(int handIndex) {
