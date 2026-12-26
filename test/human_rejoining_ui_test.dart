@@ -37,10 +37,67 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: GameScreen(game: game)));
 
     expect(find.byKey(const ValueKey('human-rejoining-title')), findsOneWidget);
+    expect(find.text('¿Quieres reengancharte?'), findsOneWidget);
     expect(find.text('Tu puntuación actual: 160 puntos'), findsOneWidget);
     expect(find.text('Puntuación al reengancharte: 140 puntos'), findsOneWidget);
+    expect(find.text('Sí'), findsOneWidget);
+    expect(find.text('No'), findsOneWidget);
     expect(find.byKey(const ValueKey('accept-human-rejoining')), findsOneWidget);
     expect(find.byKey(const ValueKey('decline-human-rejoining')), findsOneWidget);
+  });
+
+  testWidgets('rejoining dialog fits a narrow mobile viewport with larger text',
+      (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    final game = pendingRejoiningGame();
+
+    await tester.pumpWidget(MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+        child: GameScreen(game: game),
+      ),
+    ));
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Tu puntuación actual: 160 puntos'), findsOneWidget);
+    expect(find.text('Puntuación al reengancharte: 140 puntos'), findsOneWidget);
+
+    final accept = find.byKey(const ValueKey('accept-human-rejoining'));
+    final decline = find.byKey(const ValueKey('decline-human-rejoining'));
+    expect(accept, findsOneWidget);
+    expect(decline, findsOneWidget);
+    await tester.ensureVisible(accept);
+    await tester.pump();
+    expect(accept.hitTestable(), findsOneWidget);
+    await tester.ensureVisible(decline);
+    await tester.pump();
+    expect(decline.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('rejoining dialog keeps both actions side by side on a typical phone',
+      (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    final game = pendingRejoiningGame();
+
+    await tester.pumpWidget(MaterialApp(home: GameScreen(game: game)));
+
+    final acceptRect = tester.getRect(
+      find.byKey(const ValueKey('accept-human-rejoining')),
+    );
+    final declineRect = tester.getRect(
+      find.byKey(const ValueKey('decline-human-rejoining')),
+    );
+    expect(acceptRect.center.dy, closeTo(declineRect.center.dy, 0.1));
+    expect(acceptRect.left, greaterThanOrEqualTo(0));
+    expect(declineRect.right, lessThanOrEqualTo(390));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('accepting rejoining uses the existing model transition once',

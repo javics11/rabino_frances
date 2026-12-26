@@ -54,6 +54,13 @@ class MeldSearchResult {
 class MeldSearch {
   const MeldSearch._();
 
+  /// Whether two distinct natural physical cards can be completed into a
+  /// legal natural group or run by adding one natural card.
+  static bool naturalCardsFormUsefulPair(CardModel first, CardModel second) {
+    if (first.id == second.id || first.isJoker || second.isJoker) return false;
+    return _canCompleteNaturalPair(first, second);
+  }
+
   /// Maximizes meld count, then points, then useful pairs left in hand.
   static MeldSearchResult findOptimalMelds(Iterable<CardModel> input) =>
       _find(input, requireOpening: false);

@@ -506,45 +506,72 @@ class _GameScreenState extends State<GameScreen> {
       child: ColoredBox(
         color: Colors.black54,
         child: Center(
-          child: Card(
-            margin: const EdgeInsets.all(24),
-            child: Padding(
+          child: SafeArea(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    '¿Quieres reengancharte?',
-                    key: ValueKey('human-rejoining-title'),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          '\u00bfQuieres reengancharte?',
+                          key: ValueKey('human-rejoining-title'),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Has superado los 150 puntos. Puedes reengancharte '
+                          'con la puntuaci\u00f3n del jugador que tenga m\u00e1s puntos '
+                          'entre los que siguen dentro del l\u00edmite.',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Tu puntuaci\u00f3n actual: '
+                          '${player.accumulatedPoints} puntos',
+                          textAlign: TextAlign.center,
+                        ),
+                        Text(
+                          'Puntuaci\u00f3n al reengancharte: '
+                          '${adjustedScore ?? '\u2014'} puntos',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 20),
+                        OverflowBar(
+                          alignment: MainAxisAlignment.center,
+                          spacing: 12,
+                          overflowAlignment: OverflowBarAlignment.center,
+                          overflowSpacing: 8,
+                          children: [
+                            ElevatedButton(
+                              key: const ValueKey('accept-human-rejoining'),
+                              onPressed: _rejoiningDecisionBusy
+                                  ? null
+                                  : () => _resolveHumanRejoining(true),
+                              child: const Text('S\u00ed'),
+                            ),
+                            OutlinedButton(
+                              key: const ValueKey('decline-human-rejoining'),
+                              onPressed: _rejoiningDecisionBusy
+                                  ? null
+                                  : () => _resolveHumanRejoining(false),
+                              child: const Text('No'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Has superado los 150 puntos. Puedes reengancharte con la puntuación del jugador que tenga más puntos entre los que siguen dentro del límite.',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  Text('Tu puntuación actual: ${player.accumulatedPoints} puntos'),
-                  Text('Puntuación al reengancharte: ${adjustedScore ?? '—'} puntos'),
-                  const SizedBox(height: 20),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      ElevatedButton(
-                        key: const ValueKey('accept-human-rejoining'),
-                        onPressed: _rejoiningDecisionBusy ? null : () => _resolveHumanRejoining(true),
-                        child: const Text('Reengancharme'),
-                      ),
-                      const SizedBox(width: 12),
-                      OutlinedButton(
-                        key: const ValueKey('decline-human-rejoining'),
-                        onPressed: _rejoiningDecisionBusy ? null : () => _resolveHumanRejoining(false),
-                        child: const Text('No reengancharme'),
-                      ),
-                    ],
-                  ),
-                ],
+                ),
               ),
             ),
           ),

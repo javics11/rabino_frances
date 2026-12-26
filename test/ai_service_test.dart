@@ -7,11 +7,16 @@ import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/models/meld.dart';
 import 'package:rabino_frances/rules/meld_search.dart';
+import 'package:rabino_frances/rules/natural_pair_matching.dart';
 import 'package:rabino_frances/rules/rabino_rules.dart';
 import 'package:rabino_frances/services/ai_service.dart';
 
-CardModel _card(int id, int rank, SpanishSuit suit) =>
-    CardModel(id: id, rank: rank, suit: suit);
+CardModel _card(
+  int id,
+  int rank,
+  SpanishSuit suit, {
+  CardDeck deck = CardDeck.red,
+}) => CardModel(id: id, rank: rank, suit: suit, deck: deck);
 
 Game _aiGame({bool opened = false, bool emptyStock = false}) {
   final players = [Player('You'), Player('AI')];
@@ -23,6 +28,12 @@ Game _aiGame({bool opened = false, bool emptyStock = false}) {
   players[1]
     ..hasOpened = opened
     ..openingState = opened ? OpeningState.completed : OpeningState.notStarted;
+  return game;
+}
+
+Game _openedAiWithHand(List<CardModel> cards) {
+  final game = _aiGame(opened: true, emptyStock: true)..hasDrawnThisTurn = true;
+  game.currentPlayer.hand.addAll(cards);
   return game;
 }
 
@@ -888,6 +899,689 @@ void main() {
     expect(game.players[1].hand, hasLength(1));
     expect(game.players[0].melds.single.cards.map((card) => card.id),
         [1400, 1401, 1402]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('AI discards a repeated natural before a higher unpaired card', () {
+    final repeatedRed = _card(
+      1500, 7, SpanishSuit.oros, deck: CardDeck.red,
+    );
+    final repeatedBlue = _card(
+      1501, 7, SpanishSuit.oros, deck: CardDeck.blue,
+    );
+    final king = _card(1502, 13, SpanishSuit.copas);
+    final low = _card(1503, 2, SpanishSuit.espadas);
+    final game = _openedAiWithHand([repeatedRed, repeatedBlue, king, low]);
+    final expectedIds = {1500, 1501, 1502, 1503};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [repeatedRed]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('same rank in different suits is not a repeated-card priority', () {
+    final oros = _card(1510, 7, SpanishSuit.oros);
+    final copas = _card(1511, 7, SpanishSuit.copas);
+    final king = _card(1512, 13, SpanishSuit.espadas);
+    final low = _card(1513, 2, SpanishSuit.bastos);
+    final game = _openedAiWithHand([oros, copas, king, low]);
+    final expectedIds = {1510, 1511, 1512, 1513};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [king]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('Jokers are not repeated natural cards and tie-break by physical ID', () {
+    final firstJoker = CardModel(id: 1520, isJoker: true, deck: CardDeck.red);
+    final secondJoker = CardModel(id: 1521, isJoker: true, deck: CardDeck.blue);
+    final game = _openedAiWithHand([secondJoker, firstJoker]);
+    final expectedIds = {1520, 1521};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [firstJoker]);
+    expect(game.currentPlayerIndex, 0);
+    expect(game.players[1].hand, [secondJoker]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('highest-value repeated natural is discarded first', () {
+    final repeatedSevenRed = _card(
+      1530, 7, SpanishSuit.oros, deck: CardDeck.red,
+    );
+    final repeatedSevenBlue = _card(
+      1531, 7, SpanishSuit.oros, deck: CardDeck.blue,
+    );
+    final repeatedAceRed = _card(
+      1532, 1, SpanishSuit.copas, deck: CardDeck.red,
+    );
+    final repeatedAceBlue = _card(
+      1533, 1, SpanishSuit.copas, deck: CardDeck.blue,
+    );
+    final low = _card(1534, 2, SpanishSuit.espadas);
+    final game = _openedAiWithHand([
+      repeatedSevenRed,
+      repeatedSevenBlue,
+      repeatedAceRed,
+      repeatedAceBlue,
+      low,
+    ]);
+    final expectedIds = {1530, 1531, 1532, 1533, 1534};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [repeatedAceRed]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('equal-value repeated cards use a stable rank tie-break', () {
+    final kingRed = _card(1540, 13, SpanishSuit.oros, deck: CardDeck.red);
+    final kingBlue = _card(1541, 13, SpanishSuit.oros, deck: CardDeck.blue);
+    final queenRed = _card(1542, 12, SpanishSuit.copas, deck: CardDeck.red);
+    final queenBlue = _card(1543, 12, SpanishSuit.copas, deck: CardDeck.blue);
+    final low = _card(1544, 2, SpanishSuit.espadas);
+    final game = _openedAiWithHand([
+      queenRed,
+      queenBlue,
+      kingRed,
+      kingBlue,
+      low,
+    ]);
+    final expectedIds = {1540, 1541, 1542, 1543, 1544};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [kingRed]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('a repeated card played into a meld no longer counts as a duplicate', () {
+    final sevenRed = _card(1550, 7, SpanishSuit.oros, deck: CardDeck.red);
+    final sevenBlue = _card(1551, 7, SpanishSuit.oros, deck: CardDeck.blue);
+    final sevenCopas = _card(1552, 7, SpanishSuit.copas);
+    final sevenBastos = _card(1553, 7, SpanishSuit.bastos);
+    final king = _card(1554, 13, SpanishSuit.espadas);
+    final low = _card(1555, 2, SpanishSuit.espadas);
+    final game = _openedAiWithHand([
+      sevenRed,
+      sevenBlue,
+      sevenCopas,
+      sevenBastos,
+      king,
+      low,
+    ]);
+    final expectedIds = {1550, 1551, 1552, 1553, 1554, 1555};
+
+    AiService(game: game).playTurn();
+
+    expect(game.currentPlayerIndex, 0);
+    expect(game.players[1].melds, hasLength(1));
+    expect(game.players[1].melds.single.cards.map((card) => card.rank),
+        everyElement(7));
+    expect(game.players[1].hand.map((card) => card.id), contains(sevenBlue.id));
+    expect(game.players[1].hand.where((card) => card.id == sevenRed.id), isEmpty);
+    expect(game.discardPile, [king]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('AI plays a legal table extension before selecting a discard', () {
+    final game = _openedAiWithHand([
+      _card(1563, 8, SpanishSuit.oros),
+      _card(1564, 2, SpanishSuit.bastos),
+      _card(1565, 13, SpanishSuit.copas),
+    ]);
+    game.players[0].melds.add(Meld(cards: [
+      _card(1560, 5, SpanishSuit.oros),
+      _card(1561, 6, SpanishSuit.oros),
+      _card(1562, 7, SpanishSuit.oros),
+    ]));
+    final expectedIds = {1560, 1561, 1562, 1563, 1564, 1565};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[0].melds.single.cards.map((card) => card.id).toSet(),
+        {1560, 1561, 1562, 1563});
+    expect(game.currentPlayerIndex, 0);
+    expect(game.discardPile.single.id, 1565);
+    expect(game.players[1].hand.map((card) => card.id), [1564]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('without duplicates, discard the highest unpaired natural', () {
+    final game = _openedAiWithHand([
+      _card(1570, 5, SpanishSuit.oros),
+      _card(1571, 6, SpanishSuit.oros),
+      _card(1572, 13, SpanishSuit.espadas),
+      _card(1573, 2, SpanishSuit.bastos),
+    ]);
+    final expectedIds = {1570, 1571, 1572, 1573};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile.single.id, 1572);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI breaks the highest-value pair and discards its higher card', () {
+    final two = _card(1580, 2, SpanishSuit.oros);
+    final three = _card(1581, 3, SpanishSuit.oros);
+    final sevenBastos = _card(1582, 7, SpanishSuit.bastos);
+    final sevenCopas = _card(1583, 7, SpanishSuit.copas);
+    final game = _openedAiWithHand([two, three, sevenBastos, sevenCopas]);
+    final expectedIds = {1580, 1581, 1582, 1583};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [sevenBastos]);
+    expect(game.players[1].hand.map((card) => card.id).toSet(),
+        {1580, 1581, 1583});
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('unopened AI breaks its lowest-value pair and discards the higher card', () {
+    final threeCopas = _card(1660, 3, SpanishSuit.copas);
+    final fourCopas = _card(1661, 4, SpanishSuit.copas);
+    final nineEspadas = _card(1662, 9, SpanishSuit.espadas);
+    final jackEspadas = _card(1663, 11, SpanishSuit.espadas);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([
+      threeCopas,
+      fourCopas,
+      nineEspadas,
+      jackEspadas,
+    ]);
+    final expectedIds = {1660, 1661, 1662, 1663};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [fourCopas]);
+    expect(game.players[1].hand.map((card) => card.id).toSet(),
+        {threeCopas.id, nineEspadas.id, jackEspadas.id});
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('unopened pair priority is stable across alternative maximum matchings', () {
+    final threeCopas = _card(1740, 3, SpanishSuit.copas);
+    final threeOros = _card(1741, 3, SpanishSuit.oros);
+    final fourCopas = _card(1742, 4, SpanishSuit.copas);
+    final fourOros = _card(1743, 4, SpanishSuit.oros);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([
+      threeCopas,
+      threeOros,
+      fourCopas,
+      fourOros,
+    ]);
+    final expectedIds = {1740, 1741, 1742, 1743};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [threeCopas]);
+    expect(game.players[1].hand.map((card) => card.id).toSet(),
+        {threeOros.id, fourCopas.id, fourOros.id});
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened pair priority is stable across alternative maximum matchings', () {
+    final threeCopas = _card(1750, 3, SpanishSuit.copas);
+    final threeOros = _card(1751, 3, SpanishSuit.oros);
+    final fourCopas = _card(1752, 4, SpanishSuit.copas);
+    final fourOros = _card(1753, 4, SpanishSuit.oros);
+    final game = _openedAiWithHand([
+      threeCopas,
+      threeOros,
+      fourCopas,
+      fourOros,
+    ]);
+    final expectedIds = {1750, 1751, 1752, 1753};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [fourCopas]);
+    expect(game.players[1].hand.map((card) => card.id).toSet(),
+        {threeCopas.id, threeOros.id, fourOros.id});
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('an unopened AI breaks its complete 3-card meld from the low end', () {
+    final threeCopas = _card(1670, 3, SpanishSuit.copas);
+    final fourCopas = _card(1671, 4, SpanishSuit.copas);
+    final fiveCopas = _card(1672, 5, SpanishSuit.copas);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([threeCopas, fourCopas, fiveCopas]);
+    final expectedIds = {1670, 1671, 1672};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [threeCopas]);
+    expect(game.players[1].hand.map((card) => card.id).toSet(),
+        {fourCopas.id, fiveCopas.id});
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('unopened AI preserves a complete 3-4-5-6 meld when another natural exists', () {
+    final threeCopas = _card(1710, 3, SpanishSuit.copas);
+    final fourCopas = _card(1711, 4, SpanishSuit.copas);
+    final fiveCopas = _card(1712, 5, SpanishSuit.copas);
+    final sixCopas = _card(1713, 6, SpanishSuit.copas);
+    final queenEspadas = _card(1714, 12, SpanishSuit.espadas);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([
+      threeCopas,
+      fourCopas,
+      fiveCopas,
+      sixCopas,
+      queenEspadas,
+    ]);
+    final expectedIds = {1710, 1711, 1712, 1713, 1714};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [queenEspadas]);
+    expect(game.players[1].hand.map((card) => card.id).toSet(),
+        {threeCopas.id, fourCopas.id, fiveCopas.id, sixCopas.id});
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('unopened AI breaks a complete run only when no outside natural remains', () {
+    final threeCopas = _card(1720, 3, SpanishSuit.copas);
+    final fourCopas = _card(1721, 4, SpanishSuit.copas);
+    final fiveCopas = _card(1722, 5, SpanishSuit.copas);
+    final sixCopas = _card(1723, 6, SpanishSuit.copas);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([
+      threeCopas,
+      fourCopas,
+      fiveCopas,
+      sixCopas,
+    ]);
+    final expectedIds = {1720, 1721, 1722, 1723};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [threeCopas]);
+    expect(game.players[1].hand.map((card) => card.id).toSet(),
+        {fourCopas.id, fiveCopas.id, sixCopas.id});
+    expect(game.phase, GamePhase.playing);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('unopened AI preserves a longer meld instead of breaking a 3-card meld', () {
+    final threeCopas = _card(1760, 3, SpanishSuit.copas);
+    final fourCopas = _card(1761, 4, SpanishSuit.copas);
+    final fiveCopas = _card(1762, 5, SpanishSuit.copas);
+    final eightOros = _card(1763, 8, SpanishSuit.oros);
+    final nineOros = _card(1764, 9, SpanishSuit.oros);
+    final tenOros = _card(1765, 10, SpanishSuit.oros);
+    final jackOros = _card(1766, 11, SpanishSuit.oros);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([
+      threeCopas,
+      fourCopas,
+      fiveCopas,
+      eightOros,
+      nineOros,
+      tenOros,
+      jackOros,
+    ]);
+    final expectedIds = {1760, 1761, 1762, 1763, 1764, 1765, 1766};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [eightOros]);
+    final remainingHand = game.players[1].hand;
+    expect(remainingHand.map((card) => card.id).toSet(),
+        {threeCopas.id, fourCopas.id, fiveCopas.id,
+         nineOros.id, tenOros.id, jackOros.id});
+    expect(RabinoRules.resolveMeld(Meld(
+      cards: [threeCopas, fourCopas, fiveCopas],
+    )).isValid, isTrue);
+    expect(RabinoRules.resolveMeld(Meld(
+      cards: [nineOros, tenOros, jackOros],
+    )).isValid, isTrue);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('forced quartet break leaves the remaining three-card group legal', () {
+    final bastos = _card(1770, 7, SpanishSuit.bastos);
+    final copas = _card(1771, 7, SpanishSuit.copas);
+    final espadas = _card(1772, 7, SpanishSuit.espadas);
+    final oros = _card(1773, 7, SpanishSuit.oros);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([oros, espadas, copas, bastos]);
+    final expectedIds = {1770, 1771, 1772, 1773};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [bastos]);
+    expect(RabinoRules.resolveMeld(Meld(
+      cards: game.players[1].hand,
+    )).isValid, isTrue);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('an unopened AI keeps a full run separate from a Jack pair', () {
+    final kingOros = _card(1730, 13, SpanishSuit.oros);
+    final queenOros = _card(1731, 12, SpanishSuit.oros);
+    final jackOros = _card(1732, 11, SpanishSuit.oros);
+    final jackBastos = _card(1733, 11, SpanishSuit.bastos);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([
+      kingOros,
+      queenOros,
+      jackOros,
+      jackBastos,
+    ]);
+    final expectedIds = {1730, 1731, 1732, 1733};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [jackBastos]);
+    expect(game.players[1].hand, [kingOros, queenOros, jackOros]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('maximum pair matching handles 40 dense natural cards deterministically', () {
+    final cards = [
+      for (var rank = 1; rank <= 10; rank++)
+        for (final suit in SpanishSuit.values)
+          CardModel(
+            id: 1700 + (rank * SpanishSuit.values.length) + suit.index,
+            rank: rank,
+            suit: suit,
+          ),
+    ];
+    final first = NaturalPairMatcher.findMaximum(cards);
+    final second = NaturalPairMatcher.findMaximum(cards.reversed);
+    final firstIds = [
+      ...first.pairs.expand((pair) => [pair.first.id, pair.second.id]),
+      ...first.unmatchedCards.map((card) => card.id),
+    ];
+    final secondSignature = second.pairs
+        .map((pair) => [pair.first.id, pair.second.id]..sort())
+        .map((ids) => ids.join(':'))
+        .toList()
+      ..sort();
+    final firstSignature = first.pairs
+        .map((pair) => [pair.first.id, pair.second.id]..sort())
+        .map((ids) => ids.join(':'))
+        .toList()
+      ..sort();
+    final expectedIds = cards.map((card) => card.id).toSet();
+
+    expect(first.pairs, hasLength(20));
+    expect(first.unmatchedCards, isEmpty);
+    expect(firstIds, hasLength(cards.length));
+    expect(firstIds.toSet(), expectedIds);
+    expect(firstSignature, secondSignature);
+  });
+
+  test('opened AI breaks the highest face-card pair with rank tie-break', () {
+    final jackOros = _card(1680, 11, SpanishSuit.oros);
+    final queenOros = _card(1681, 12, SpanishSuit.oros);
+    final jackCopas = _card(1682, 11, SpanishSuit.copas);
+    final kingCopas = _card(1683, 13, SpanishSuit.copas);
+    final game = _openedAiWithHand([
+      jackOros,
+      queenOros,
+      jackCopas,
+      kingCopas,
+    ]);
+    final expectedIds = {1680, 1681, 1682, 1683};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [kingCopas]);
+    expect(game.players[1].hand.map((card) => card.id).toSet(),
+        {jackOros.id, queenOros.id, jackCopas.id});
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('cards placed in a legal meld cannot form a second overlapping pair', () {
+    final kingOros = _card(1690, 13, SpanishSuit.oros);
+    final queenOros = _card(1691, 12, SpanishSuit.oros);
+    final jackOros = _card(1692, 11, SpanishSuit.oros);
+    final jackBastos = _card(1693, 11, SpanishSuit.bastos);
+    final game = _openedAiWithHand([
+      kingOros,
+      queenOros,
+      jackOros,
+      jackBastos,
+    ]);
+    final expectedIds = {1690, 1691, 1692, 1693};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].melds, hasLength(1));
+    expect(game.players[1].melds.single.cards.map((card) => card.id).toSet(),
+        {kingOros.id, queenOros.id, jackOros.id});
+    expect(game.discardPile, [jackBastos]);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory, hasLength(1));
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('useful natural pair detection includes Ace boundaries and gaps', () {
+    expect(
+      MeldSearch.naturalCardsFormUsefulPair(
+        _card(1590, 1, SpanishSuit.oros),
+        _card(1591, 2, SpanishSuit.oros),
+      ),
+      isTrue,
+    );
+    expect(
+      MeldSearch.naturalCardsFormUsefulPair(
+        _card(1592, 13, SpanishSuit.espadas),
+        _card(1593, 1, SpanishSuit.espadas),
+      ),
+      isTrue,
+    );
+    expect(
+      MeldSearch.naturalCardsFormUsefulPair(
+        _card(1594, 5, SpanishSuit.copas),
+        _card(1595, 7, SpanishSuit.copas),
+      ),
+      isTrue,
+    );
+    expect(
+      MeldSearch.naturalCardsFormUsefulPair(
+        _card(1596, 7, SpanishSuit.oros),
+        _card(1597, 7, SpanishSuit.copas),
+      ),
+      isTrue,
+    );
+    expect(
+      MeldSearch.naturalCardsFormUsefulPair(
+        _card(1598, 7, SpanishSuit.oros),
+        _card(1599, 7, SpanishSuit.oros, deck: CardDeck.blue),
+      ),
+      isFalse,
+    );
+  });
+
+  test('a recovered Joker is protected while a natural discard remains', () {
+    final game = _openedAiWithHand([
+      _card(1604, 10, SpanishSuit.espadas),
+      _card(1605, 13, SpanishSuit.copas),
+    ]);
+    final recoveredJoker = CardModel(id: 1603, isJoker: true);
+    game.players[0].melds.add(Meld(
+      cards: [
+        _card(1600, 10, SpanishSuit.bastos),
+        _card(1601, 10, SpanishSuit.copas),
+        _card(1602, 10, SpanishSuit.oros),
+        recoveredJoker,
+      ],
+      jokerAssignments: {
+        recoveredJoker.id: const JokerAssignment(
+          jokerId: 1603,
+          rank: 10,
+          suit: SpanishSuit.espadas,
+        ),
+      },
+    ));
+    final expectedIds = {1600, 1601, 1602, 1603, 1604, 1605};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[0].melds.single.cards, isNot(contains(recoveredJoker)));
+    expect(game.players[1].hand, [recoveredJoker]);
+    expect(game.discardPile.single.id, 1605);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('unopened AI avoids discarding a card that extends an opponent meld', () {
+    final sevenOros = _card(1610, 7, SpanishSuit.oros);
+    final threeCopas = _card(1611, 3, SpanishSuit.copas);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([sevenOros, threeCopas]);
+    game.players[0]
+      ..hasOpened = true
+      ..openingState = OpeningState.completed
+      ..melds.add(Meld(cards: [
+        _card(1612, 8, SpanishSuit.oros),
+        _card(1613, 9, SpanishSuit.oros),
+        _card(1614, 10, SpanishSuit.oros),
+      ]));
+    final expectedIds = {1610, 1611, 1612, 1613, 1614};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [threeCopas]);
+    expect(game.players[0].melds.single.cards.map((card) => card.id),
+        [1612, 1613, 1614]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('unopened AI uses a deterministic fallback when every natural helps', () {
+    final sevenOros = _card(1615, 7, SpanishSuit.oros);
+    final jackOros = _card(1616, 11, SpanishSuit.oros);
+    final game = _aiGame(emptyStock: true)..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll([sevenOros, jackOros]);
+    game.players[0]
+      ..hasOpened = true
+      ..openingState = OpeningState.completed
+      ..melds.add(Meld(cards: [
+        _card(1617, 8, SpanishSuit.oros),
+        _card(1618, 9, SpanishSuit.oros),
+        _card(1619, 10, SpanishSuit.oros),
+      ]));
+    final expectedIds = {1615, 1616, 1617, 1618, 1619};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile, [jackOros]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI extends an opponent run before discarding', () {
+    final sevenOros = _card(1620, 7, SpanishSuit.oros);
+    final threeCopas = _card(1621, 3, SpanishSuit.copas);
+    final game = _openedAiWithHand([sevenOros, threeCopas]);
+    game.players[0].melds.add(Meld(cards: [
+      _card(1622, 8, SpanishSuit.oros),
+      _card(1623, 9, SpanishSuit.oros),
+      _card(1624, 10, SpanishSuit.oros),
+    ]));
+    final expectedIds = {1620, 1621, 1622, 1623, 1624};
+
+    AiService(game: game).playTurn();
+
+    expect(game.players[0].melds.single.cards.map((card) => card.id).toSet(),
+        {1620, 1622, 1623, 1624});
+    expect(game.discardPile, [threeCopas]);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('table meld cards do not make a remaining hand card paired', () {
+    final twoOrosInHand = _card(1633, 2, SpanishSuit.oros);
+    final fiveBastos = _card(1634, 5, SpanishSuit.bastos);
+    final sixBastos = _card(1635, 6, SpanishSuit.bastos);
+    final game = _openedAiWithHand([
+      twoOrosInHand,
+      fiveBastos,
+      sixBastos,
+    ]);
+    game.players[0].melds.add(Meld(cards: [
+      _card(1630, 1, SpanishSuit.copas),
+      _card(1631, 2, SpanishSuit.copas),
+      _card(1632, 3, SpanishSuit.copas),
+    ]));
+    final expectedIds = {1630, 1631, 1632, 1633, 1634, 1635};
+
+    AiService(game: game).playTurn();
+
+    expect(game.discardPile.single.id, twoOrosInHand.id);
+    expect(game.players[1].hand.map((card) => card.id),
+        containsAll([fiveBastos.id, sixBastos.id]));
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('discard pickup requires the physical discard in the selected opening plan', () {
+    final jackCopas = _card(1640, 11, SpanishSuit.copas);
+    final stockCard = _card(1641, 2, SpanishSuit.espadas);
+    final game = _aiGame();
+    game.discardPile.add(jackCopas);
+    _setStock(game, [stockCard]);
+    game.players[1].hand.addAll([
+      _card(1642, 10, SpanishSuit.copas),
+      _card(1643, 10, SpanishSuit.bastos),
+      _card(1644, 10, SpanishSuit.oros),
+      _card(1645, 12, SpanishSuit.copas),
+      _card(1646, 12, SpanishSuit.bastos),
+      _card(1647, 12, SpanishSuit.oros),
+    ]);
+    final expectedIds = {1640, 1641, 1642, 1643, 1644, 1645, 1646, 1647};
+
+    expect(game.canDrawFromDiscard(), isTrue);
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].hasOpened, isTrue);
+    expect(game.players[1].melds, hasLength(2));
+    expect(game.players[1].melds.expand((meld) => meld.cards),
+        isNot(contains(jackCopas)));
+    expect(game.players[1].hand, isEmpty);
+    expect(game.deck.cards, isEmpty);
+    expect(game.discardPile, [jackCopas, stockCard]);
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory, hasLength(1));
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
+    _expectCardConservation(game, expectedIds);
+  });
+
+  test('opened AI rejects a discard whose only meld overlaps its selected plan', () {
+    final jackCopas = _card(1650, 11, SpanishSuit.copas);
+    final stockCard = _card(1651, 2, SpanishSuit.espadas);
+    final game = _aiGame(opened: true);
+    game.discardPile.add(jackCopas);
+    _setStock(game, [stockCard]);
+    game.players[1].hand.addAll([
+      _card(1652, 10, SpanishSuit.copas),
+      _card(1653, 10, SpanishSuit.bastos),
+      _card(1654, 10, SpanishSuit.oros),
+      _card(1655, 12, SpanishSuit.copas),
+      _card(1656, 12, SpanishSuit.bastos),
+      _card(1657, 12, SpanishSuit.oros),
+    ]);
+    final expectedIds = {1650, 1651, 1652, 1653, 1654, 1655, 1656, 1657};
+
+    expect(game.canDrawFromDiscard(), isTrue);
+    AiService(game: game).playTurn();
+
+    expect(game.players[1].melds, hasLength(2));
+    expect(game.players[1].melds.expand((meld) => meld.cards),
+        isNot(contains(jackCopas)));
+    expect(game.players[1].hand, isEmpty);
+    expect(game.deck.cards, isEmpty);
+    expect(game.discardPile.first, jackCopas);
+    expect(game.discardPile, contains(stockCard));
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.matchHistory, hasLength(1));
+    expect(game.matchHistory.single.closingPlayerIndex, 1);
     _expectCardConservation(game, expectedIds);
   });
 }

@@ -1,10 +1,12 @@
 import 'dart:math';
 
+import '../models/card.dart';
 import '../models/game.dart';
 import '../models/game_state.dart';
 import '../models/meld.dart';
 import '../models/player.dart';
 import '../rules/meld_search.dart';
+import '../rules/natural_pair_matching.dart';
 import '../rules/rabino_rules.dart';
 
 class AiService {
@@ -15,13 +17,12 @@ class AiService {
   void playTurn() {
     if (game.phase != GamePhase.playing) return;
     final playerIndex = game.currentPlayerIndex;
-    final player = game.currentPlayer;
 
     if (!game.hasDrawnThisTurn) {
       var drewFromDiscard = false;
       if (game.canDraw() &&
           game.discardPile.isNotEmpty &&
-          (!player.hasOpened || _topDiscardCanHelpOpenedPlayer())) {
+          _topDiscardUsedBySelectedPlan(playerIndex)) {
         drewFromDiscard = game.tryDrawFromDiscard() ==
             DiscardPickupResult.pickedUp;
       }
@@ -51,10 +52,302 @@ class AiService {
       return;
     }
 
-    final random = Random();
-    final index = random.nextInt(game.currentPlayer.hand.length);
+    game.discardCard(_selectDiscardIndex(playerIndex));
+  }
 
-    game.discardCard(index);
+  int _selectDiscardIndex(int playerIndex) {
+    final hand = game.players[playerIndex].hand;
+    final naturalIndexes = [
+      for (var index = 0; index < hand.length; index++)
+        if (!hand[index].isJoker) index,
+    ];
+    if (naturalIndexes.isEmpty) {
+      final jokerIndexes = List<int>.generate(hand.length, (index) => index)
+        ..sort((first, second) => _compareCardsForTie(hand[first], hand[second]));
+      return jokerIndexes.first;
+    }
+
+    final completeMelds = hand.length < 3
+        ? const <MeldSearchMeld>[]
+        : MeldSearch.findOptimalMelds(hand).melds;
+    final protectedMeldIds = completeMelds
+        .expand((meld) => meld.cards)
+        .map((card) => card.id)
+        .toSet();
+    final outsideMeldIndexes = naturalIndexes
+        .where((index) => !protectedMeldIds.contains(hand[index].id))
+        .toList();
+    final meldSafeIndexes =
+        outsideMeldIndexes.isNotEmpty ? outsideMeldIndexes : naturalIndexes;
+
+    // Complete meld preservation takes priority over opponent safety. If a
+    // natural card outside a protected meld exists, only those cards can be
+    // considered before the final meld-breaking fallback.
+    var suitableIndexes = meldSafeIndexes;
+    if (!game.players[playerIndex].hasOpened) {
+      final opponentSafeIndexes = meldSafeIndexes
+          .where((index) => !_discardHelpsOpponent(playerIndex, hand[index]))
+          .toList();
+      if (opponentSafeIndexes.isNotEmpty) suitableIndexes = opponentSafeIndexes;
+    }
+
+    if (outsideMeldIndexes.isEmpty) {
+      return _breakCompleteMeld(hand, completeMelds, suitableIndexes);
+    }
+
+    final repeatedIndexes = suitableIndexes.where((index) {
+      final card = hand[index];
+      return naturalIndexes.any((otherIndex) {
+        if (otherIndex == index) return false;
+        final other = hand[otherIndex];
+        return card.id != other.id &&
+            card.rank == other.rank &&
+            card.suit == other.suit &&
+            card.deck != other.deck;
+      });
+    }).toList();
+    if (repeatedIndexes.isNotEmpty) {
+      repeatedIndexes.sort((first, second) => _compareDiscardPriority(
+            hand[first],
+            hand[second],
+          ));
+      return repeatedIndexes.first;
+    }
+
+    final playableIds = _legallyPlayableCardIds(playerIndex);
+    final discardableIndexes = suitableIndexes
+        .where((index) => !playableIds.contains(hand[index].id))
+        .toSet();
+    final matching = _bestDisjointNaturalPairs(
+      outsideMeldIndexes,
+      hand,
+      discardableIndexes,
+    );
+    final unpairedIndexes = matching.unmatchedIndexes
+        .where(discardableIndexes.contains)
+        .toList()
+      ..sort((first, second) => _compareDiscardPriority(
+            hand[first],
+            hand[second],
+          ));
+    if (unpairedIndexes.isNotEmpty) {
+      return unpairedIndexes.first;
+    }
+
+    final pair = _preferredPair(
+      matching.pairs,
+      hand,
+      discardableIndexes,
+      game.players[playerIndex].hasOpened,
+    );
+    if (pair != null) {
+      return _higherPriorityCardIndex(pair.availableIndexes, hand);
+    }
+
+    // At this point any remaining natural may be playable, but it still has
+    // priority over a Joker. The placement loop above should normally have
+    // exhausted those opportunities already.
+    suitableIndexes.sort((first, second) => _compareDiscardPriority(
+          hand[first],
+          hand[second],
+        ));
+    return suitableIndexes.first;
+  }
+
+  int _breakCompleteMeld(
+    List<CardModel> hand,
+    List<MeldSearchMeld> completeMelds,
+    List<int> protectedIndexes,
+  ) {
+    final cardsThatPreserveAMeld = <int>[];
+    for (final index in protectedIndexes) {
+      final cardId = hand[index].id;
+      for (final meld in completeMelds) {
+        if (!meld.cards.any((meldCard) => meldCard.id == cardId)) continue;
+        final remainingCards = meld.cards
+            .where((meldCard) => meldCard.id != cardId)
+            .toList();
+        if (remainingCards.length < 3) continue;
+        final remainingIds = remainingCards.map((card) => card.id).toSet();
+        final remainingAssignments = {
+          for (final entry in meld.jokerAssignments.entries)
+            if (remainingIds.contains(entry.key)) entry.key: entry.value,
+        };
+        if (RabinoRules.resolveMeld(Meld(
+          cards: remainingCards,
+          jokerAssignments: remainingAssignments,
+        )).isValid) {
+          cardsThatPreserveAMeld.add(index);
+          break;
+        }
+      }
+    }
+
+    final candidates = cardsThatPreserveAMeld.isNotEmpty
+        ? cardsThatPreserveAMeld
+        : protectedIndexes;
+    candidates.sort((first, second) {
+      final value = _scoreboardValue(hand[first])
+          .compareTo(_scoreboardValue(hand[second]));
+      return value != 0
+          ? value
+          : _compareCardsForTie(hand[first], hand[second]);
+    });
+    return candidates.first;
+  }
+
+  _PairMatching _bestDisjointNaturalPairs(
+    List<int> naturalIndexes,
+    List<CardModel> hand,
+    Set<int> discardableIndexes,
+  ) {
+    final result = NaturalPairMatcher.findMaximum(
+      naturalIndexes.map((index) => hand[index]),
+    );
+    final handIndexById = <int, int>{
+      for (var index = 0; index < hand.length; index++) hand[index].id: index,
+    };
+    return _PairMatching(
+      pairs: result.pairs.map((pair) {
+        final firstIndex = handIndexById[pair.first.id]!;
+        final secondIndex = handIndexById[pair.second.id]!;
+        return _NaturalPair(
+          firstIndex: firstIndex,
+          secondIndex: secondIndex,
+          value: _scoreboardValue(pair.first) + _scoreboardValue(pair.second),
+          availableIndexes: [
+            if (discardableIndexes.contains(firstIndex)) firstIndex,
+            if (discardableIndexes.contains(secondIndex)) secondIndex,
+          ],
+        );
+      }).toList(),
+      unmatchedIndexes: result.unmatchedCards.map(
+        (card) => handIndexById[card.id]!,
+      ).toList(),
+    );
+  }
+
+  _NaturalPair? _preferredPair(
+    List<_NaturalPair> pairs,
+    List<CardModel> hand,
+    Set<int> discardableIndexes,
+    bool hasOpened,
+  ) {
+    final candidates = pairs
+        .where((pair) => pair.availableIndexes
+            .any((index) => discardableIndexes.contains(index)))
+        .toList()
+      ..sort((first, second) =>
+          _comparePairs(first, second, hand, hasOpened));
+    return candidates.isEmpty ? null : candidates.first;
+  }
+
+  int _comparePairs(
+    _NaturalPair first,
+    _NaturalPair second,
+    List<CardModel> hand,
+    bool hasOpened,
+  ) {
+    final value = hasOpened
+        ? second.value.compareTo(first.value)
+        : first.value.compareTo(second.value);
+    if (value != 0) return value;
+
+    final firstDiscard = _higherPriorityCardIndex(first.availableIndexes, hand);
+    final secondDiscard =
+        _higherPriorityCardIndex(second.availableIndexes, hand);
+    final discard = _compareDiscardPriority(
+      hand[firstDiscard],
+      hand[secondDiscard],
+    );
+    if (discard != 0) return discard;
+
+    final firstOther = first.firstIndex == firstDiscard
+        ? first.secondIndex
+        : first.firstIndex;
+    final secondOther = second.firstIndex == secondDiscard
+        ? second.secondIndex
+        : second.firstIndex;
+    return _compareCardsForTie(hand[firstOther], hand[secondOther]);
+  }
+
+  int _higherPriorityCardIndex(List<int> indexes, List<CardModel> hand) {
+    final available = List<int>.of(indexes)
+      ..sort((first, second) => _compareDiscardPriority(
+            hand[first],
+            hand[second],
+          ));
+    return available.first;
+  }
+
+  bool _discardHelpsOpponent(int playerIndex, CardModel card) {
+    for (final ownerIndex in _participatingOwnerIndexes()) {
+      if (ownerIndex == playerIndex) continue;
+      final owner = game.players[ownerIndex];
+      if (!owner.hasOpened) continue;
+      for (final meld in owner.melds) {
+        if (RabinoRules.resolveAddCardsToMeld(meld, [card]).isValid) return true;
+      }
+    }
+    return false;
+  }
+
+  Set<int> _legallyPlayableCardIds(int playerIndex) {
+    final player = game.players[playerIndex];
+    if (!player.hasOpened) return const {};
+    final playableIds = <int>{};
+    for (final ownerIndex in _participatingOwnerIndexes()) {
+      final owner = game.players[ownerIndex];
+      for (var meldIndex = 0; meldIndex < owner.melds.length; meldIndex++) {
+        for (var handIndex = 0; handIndex < player.hand.length; handIndex++) {
+          if (player.hand[handIndex].isJoker) continue;
+          if (game.resolveTableMeldAddition(
+                MeldTarget(ownerPlayerIndex: ownerIndex, meldIndex: meldIndex),
+                [handIndex],
+              )?.isValid ==
+              true) {
+            playableIds.add(player.hand[handIndex].id);
+          }
+        }
+      }
+    }
+
+    for (var first = 0; first < player.hand.length; first++) {
+      for (var second = first + 1; second < player.hand.length; second++) {
+        for (var third = second + 1; third < player.hand.length; third++) {
+          final candidate = [
+            player.hand[first],
+            player.hand[second],
+            player.hand[third],
+          ];
+          if (MeldSearch.findOptimalMelds(candidate).melds.isNotEmpty) {
+            playableIds.addAll(candidate.map((card) => card.id));
+          }
+        }
+      }
+    }
+    return playableIds;
+  }
+
+  int _scoreboardValue(CardModel card) {
+    final rank = card.rank ?? 0;
+    if (rank == 1) return 11;
+    return rank > 10 ? 10 : rank;
+  }
+
+  int _compareDiscardPriority(CardModel first, CardModel second) {
+    final value = _scoreboardValue(second).compareTo(_scoreboardValue(first));
+    return value != 0 ? value : _compareCardsForTie(first, second);
+  }
+
+  int _compareCardsForTie(CardModel first, CardModel second) {
+    final rank = (second.rank ?? 0).compareTo(first.rank ?? 0);
+    if (rank != 0) return rank;
+    final suit = (first.suit?.index ?? -1).compareTo(second.suit?.index ?? -1);
+    if (suit != 0) return suit;
+    final deck = first.deck.index.compareTo(second.deck.index);
+    if (deck != 0) return deck;
+    return first.id.compareTo(second.id);
   }
 
   void _playMeldsUntilBlocked(int playerIndex) {
@@ -294,32 +587,27 @@ class AiService {
     return parts.join('|');
   }
 
-  bool _topDiscardCanHelpOpenedPlayer() {
+  bool _topDiscardUsedBySelectedPlan(int playerIndex) {
     if (!game.canDraw() || game.discardPile.isEmpty) return false;
-    final player = game.currentPlayer;
-    final discard = game.discardPile.last;
+    final preview = game.deepCopy();
+    final discardId = preview.discardPile.last.id;
+    if (preview.tryDrawFromDiscard() != DiscardPickupResult.pickedUp) return false;
 
-    // A new meld must contain the discard and at least two cards from hand.
-    for (var first = 0; first < player.hand.length; first++) {
-      for (var second = first + 1; second < player.hand.length; second++) {
-        final arrangement = RabinoRules.arrangeNewMeld([
-          player.hand[first],
-          player.hand[second],
-          discard,
-        ]);
-        if (arrangement.isUnique) return true;
-      }
+    final previewAi = AiService(game: preview);
+    previewAi._openIfPossible(playerIndex);
+    if (preview.players.any((player) =>
+        player.melds.any((meld) => meld.cards.any((card) => card.id == discardId)))) {
+      return true;
     }
-
-    for (final owner in game.players) {
-      if (!owner.isParticipating) continue;
-      for (final meld in owner.melds) {
-        if (RabinoRules.resolveAddCardsToMeld(meld, [discard]).isValid) {
-          return true;
-        }
-      }
+    if (preview.phase != GamePhase.playing ||
+        preview.currentPlayerIndex != playerIndex ||
+        (!preview.players[playerIndex].hasOpened &&
+            preview.players[playerIndex].openingState == OpeningState.inProgress)) {
+      return false;
     }
-    return false;
+    previewAi._playMeldsUntilBlocked(playerIndex);
+    return preview.players.any((player) =>
+        player.melds.any((meld) => meld.cards.any((card) => card.id == discardId)));
   }
 
   void _openIfPossible(int playerIndex) {
@@ -376,4 +664,28 @@ class _AiTableTarget {
   final int maxAdditions;
 
   const _AiTableTarget(this.target, this.maxAdditions);
+}
+
+class _NaturalPair {
+  final int firstIndex;
+  final int secondIndex;
+  final int value;
+  final List<int> availableIndexes;
+
+  const _NaturalPair({
+    required this.firstIndex,
+    required this.secondIndex,
+    required this.value,
+    required this.availableIndexes,
+  });
+}
+
+class _PairMatching {
+  final List<_NaturalPair> pairs;
+  final List<int> unmatchedIndexes;
+
+  const _PairMatching({
+    required this.pairs,
+    required this.unmatchedIndexes,
+  });
 }

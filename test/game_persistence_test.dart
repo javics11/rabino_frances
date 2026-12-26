@@ -180,7 +180,10 @@ void main() {
     expect(restored.players[0].rejoiningCount, 1);
     expect(restored.players[1].isParticipating, isFalse);
     expect(restored.matchHistory.single.penaltyPoints[0], 42);
+    expect(restored.matchHistory.single.closingPlayerIndex, 1);
     expect(restored.rejoiningHistory.single.adjustedScore, 42);
+    expect(restored.rejoiningHistory.single.matchNumber, 2);
+    expect(restored.rejoiningHistory.single.closingPlayerIndex, 1);
   });
 
   test('restored participation flags are used for turn rotation', () async {
