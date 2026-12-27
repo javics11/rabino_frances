@@ -18,6 +18,7 @@ import '../services/ai_service.dart';
 import '../rules/rabino_rules.dart';
 import '../widgets/meld_orientation.dart';
 import '../widgets/card_widget.dart';
+import '../widgets/card_back_widget.dart';
 import '../widgets/compact_ai_status.dart';
 import '../widgets/card_geometry.dart';
 import '../widgets/hand_layout.dart';
@@ -33,7 +34,6 @@ const bool _logSaveStackTraces = bool.fromEnvironment(
   'LOG_SAVE_STACK_TRACES',
   defaultValue: false,
 );
-
 Color tableSurfaceColor() => Colors.green.shade200;
 
 double _humanControlReserve({
@@ -64,6 +64,7 @@ class GameScreen extends StatefulWidget {
   final GamePersistence persistence;
   final PlayerNameSettingsPersistence playerNameSettings;
   final void Function(String message)? onPersistenceError;
+  final Duration aiActionDuration;
 
   const GameScreen({
     super.key,
@@ -72,18 +73,21 @@ class GameScreen extends StatefulWidget {
     this.persistence = const SharedPreferencesGamePersistence(),
     this.playerNameSettings = const SharedPreferencesPlayerNameSettings(),
     this.onPersistenceError,
+    this.aiActionDuration = aiActionAnimationDuration,
   });
 
   @override
   State<GameScreen> createState() => _GameScreenState();
 }
 
-class _GameScreenState extends State<GameScreen> {
+class _GameScreenState extends State<GameScreen>
+    with TickerProviderStateMixin {
   final Set<int> selectedCardIndexes = {};
 
   late GameService gameService;
   late AiService aiService;
   final GlobalKey discardPileKey = GlobalKey();
+  final GlobalKey drawPileKey = GlobalKey();
   Future<void> _pendingSave = Future<void>.value();
   bool _isReplacingRoute = false;
   bool _isReplacingGame = false;
@@ -91,6 +95,14 @@ class _GameScreenState extends State<GameScreen> {
   bool _isLeaving = false;
   bool _allowPop = false;
   bool _showOpponentCards = false;
+  bool _isAiSequenceRunning = false;
+  final Set<int> _animatingCardIds = <int>{};
+  CardModel? _preservedDiscardDuringAiDiscard;
+  bool _hideDiscardDuringAiPickup = false;
+  final Map<int, GlobalKey> _opponentHandAreaKeys = <int, GlobalKey>{};
+  AnimationController? _aiActionController;
+  OverlayEntry? _aiMovementEntry;
+  List<_AiCardMovement> _activeAiMovements = const [];
 
   final GlobalKey aiMeldAreaKey = GlobalKey();
   final GlobalKey playerMeldAreaKey = GlobalKey();
@@ -116,8 +128,12 @@ class _GameScreenState extends State<GameScreen> {
   void dispose() {
     _aiGeneration++;
     _aiTimer?.cancel();
+    _cancelAiAnimation();
     super.dispose();
   }
+
+  GlobalKey _opponentHandAreaKeyFor(int ownerIndex) =>
+      _opponentHandAreaKeys.putIfAbsent(ownerIndex, GlobalKey.new);
 
   @override
   void initState() {
@@ -254,6 +270,7 @@ class _GameScreenState extends State<GameScreen> {
     _aiGeneration++;
     _aiTimer?.cancel();
     _aiTimer = null;
+    _cancelAiAnimation();
     final navigator = Navigator.of(context);
     if (mounted) setState(() {});
     final saved = await _persistGame(allowWhileLeaving: true);
@@ -586,6 +603,7 @@ class _GameScreenState extends State<GameScreen> {
     _aiGeneration++;
     _aiTimer?.cancel();
     _aiTimer = null;
+    _cancelAiAnimation();
     try {
       await _pendingSave;
       if (!mounted) return;
@@ -637,6 +655,16 @@ class _GameScreenState extends State<GameScreen> {
   Future<void> _confirmNewGame() async {
     if (_isLeaving || _isConfirmingNewGame || _isReplacingGame) return;
     _isConfirmingNewGame = true;
+    final pausePendingAiTurn = widget.game.phase == GamePhase.playing &&
+        widget.game.currentPlayerIndex != 0;
+    var resumePendingAiTurn = pausePendingAiTurn;
+    if (pausePendingAiTurn) {
+      _aiGeneration++;
+      _aiTimer?.cancel();
+      _aiTimer = null;
+      _cancelAiAnimation();
+      if (mounted) setState(() {});
+    }
     try {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -662,10 +690,20 @@ class _GameScreenState extends State<GameScreen> {
           ],
         ),
       );
-      if (!mounted || confirmed != true || _isLeaving) return;
+      if (!mounted || _isLeaving) return;
+      if (confirmed != true) return;
+      resumePendingAiTurn = false;
       await _newGame();
     } finally {
       _isConfirmingNewGame = false;
+      if (resumePendingAiTurn &&
+          mounted &&
+          !_isLeaving &&
+          !_isReplacingGame &&
+          widget.game.phase == GamePhase.playing &&
+          widget.game.currentPlayerIndex != 0) {
+        _playAiTurn();
+      }
     }
   }
 
@@ -714,11 +752,19 @@ class _GameScreenState extends State<GameScreen> {
     );
   }
 
-  Widget _buildDebugOpponentHand(Player player, Rect region, String seat) {
+  Widget _buildDebugOpponentHand(
+    Player player,
+    Rect region,
+    String seat,
+    int ownerIndex,
+  ) {
     if (!kDebugMode || !_showOpponentCards || player.hand.isEmpty) {
       return Positioned.fromRect(
         rect: region,
-        child: const SizedBox.shrink(),
+        child: KeyedSubtree(
+          key: _opponentHandAreaKeyFor(ownerIndex),
+          child: const SizedBox.shrink(),
+        ),
       );
     }
     final displayCards = _debugOpponentDisplayOrder(player.hand);
@@ -743,22 +789,30 @@ class _GameScreenState extends State<GameScreen> {
         .toDouble();
     return Positioned.fromRect(
       rect: region,
-      child: IgnorePointer(
-        child: Stack(
+      child: KeyedSubtree(
+        key: _opponentHandAreaKeyFor(ownerIndex),
+        child: IgnorePointer(
+          child: Stack(
           clipBehavior: Clip.hardEdge,
           children: [
             for (var index = 0; index < displayCards.length; index++)
               Positioned(
                 left: left + index * step,
                 top: 0,
-                child: CardWidget(
-                  key: ValueKey('debug-opponent-card-$seat-${displayCards[index].id}'),
-                  card: displayCards[index],
-                  selected: false,
-                  geometry: geometry,
+                child: Opacity(
+                  opacity: _animatingCardIds.contains(displayCards[index].id)
+                      ? 0
+                      : 1,
+                  child: CardWidget(
+                    key: ValueKey('debug-opponent-card-$seat-${displayCards[index].id}'),
+                    card: displayCards[index],
+                    selected: false,
+                    geometry: geometry,
+                  ),
                 ),
               ),
           ],
+          ),
         ),
       ),
     );
@@ -1007,7 +1061,8 @@ class _GameScreenState extends State<GameScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if ((widget.game.phase == GamePhase.readyForNextMatch ||
+    if (!_isAiSequenceRunning &&
+        (widget.game.phase == GamePhase.readyForNextMatch ||
             widget.game.phase == GamePhase.gameFinished) &&
         _scoreboardPresentedMatch != widget.game.matchNumber) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -1028,7 +1083,7 @@ class _GameScreenState extends State<GameScreen> {
         _leaveToMenu();
       },
       child: AbsorbPointer(
-        absorbing: _isLeaving || _isReplacingGame,
+        absorbing: _isLeaving || _isReplacingGame || _isAiSequenceRunning,
         child: Scaffold(
         body: Stack(
           children: [
@@ -1111,17 +1166,21 @@ class _GameScreenState extends State<GameScreen> {
                       );
                       final showTitle = fittedHandWidth / 2 + 158 <=
                           handConstraints.maxWidth / 2;
-                      final opponentHand = IgnorePointer(
-                        child: PlayerHandWidget(
-                          key: const ValueKey('opponent-hand-group'),
-                          hand: kDebugMode && _showOpponentCards
-                              ? _debugOpponentDisplayOrder(aiPlayer.hand)
-                              : aiPlayer.hand,
-                          selectedIndexes: const {},
-                          showFront: kDebugMode && _showOpponentCards,
-                          geometry: opponentGeometry,
-                          compactVertical: true,
-                          availableWidth: opponentSafeWidth,
+                      final opponentHand = KeyedSubtree(
+                        key: _opponentHandAreaKeyFor(1),
+                        child: IgnorePointer(
+                          child: PlayerHandWidget(
+                            key: const ValueKey('opponent-hand-group'),
+                            hand: kDebugMode && _showOpponentCards
+                                ? _debugOpponentDisplayOrder(aiPlayer.hand)
+                                : aiPlayer.hand,
+                            selectedIndexes: const {},
+                            showFront: kDebugMode && _showOpponentCards,
+                            hiddenCardIds: _animatingCardIds,
+                            geometry: opponentGeometry,
+                            compactVertical: true,
+                            availableWidth: opponentSafeWidth,
+                          ),
                         ),
                       );
                       return SizedBox(
@@ -1173,6 +1232,7 @@ class _GameScreenState extends State<GameScreen> {
                               areaKey: aiMeldAreaKey,
                               meldKeys: _meldKeysForOwner(1),
                               meldCardKeys: _meldCardKeysForOwner(1),
+                              hiddenCardIds: _animatingCardIds,
                               melds: aiPlayer.melds,
                               hoveredMeldIndex: hoveredMeldOwnerIndex == 1
                                   ? hoveredMeldIndex
@@ -1257,6 +1317,7 @@ class _GameScreenState extends State<GameScreen> {
                     areaKey: playerMeldAreaKey,
                     meldKeys: playerMeldKeys,
                     meldCardKeys: playerMeldCardKeys,
+                    hiddenCardIds: _animatingCardIds,
                     melds: player.melds,
                     hoveredMeldIndex: hoveredMeldOwnerIndex == 0
                         ? hoveredMeldIndex
@@ -1480,7 +1541,8 @@ class _GameScreenState extends State<GameScreen> {
           },
         ),
         ),
-          if (widget.game.phase == GamePhase.awaitingRejoinDecision)
+          if (widget.game.phase == GamePhase.awaitingRejoinDecision &&
+              !_isAiSequenceRunning)
             _buildHumanRejoiningOverlay(),
           if (_scoreboardOverlayVisible)
             _buildScoreboardOverlay(),
@@ -1535,6 +1597,7 @@ class _GameScreenState extends State<GameScreen> {
             areaKey: _areaKeyForOwner(ownerIndex),
             meldKeys: _meldKeysForOwner(ownerIndex),
             meldCardKeys: _meldCardKeysForOwner(ownerIndex),
+            hiddenCardIds: _animatingCardIds,
             melds: melds,
             emptyText: 'Combinaciones de $ownerName',
             orientation: meldOrientation,
@@ -1611,11 +1674,13 @@ class _GameScreenState extends State<GameScreen> {
           top,
           board.statusRegionFor(PlayerSeat.top)!,
           'top',
+          2,
         ),
         _buildDebugOpponentHand(
           right,
           board.statusRegionFor(PlayerSeat.right)!,
           'right',
+          1,
         ),
         Positioned(
           right: 4,
@@ -1791,6 +1856,7 @@ class _GameScreenState extends State<GameScreen> {
             areaKey: _areaKeyForOwner(ownerIndex),
             meldKeys: _meldKeysForOwner(ownerIndex),
             meldCardKeys: _meldCardKeysForOwner(ownerIndex),
+            hiddenCardIds: _animatingCardIds,
             melds: melds,
             emptyText: 'Combinaciones de $ownerName',
             orientation: meldOrientation,
@@ -1880,16 +1946,19 @@ class _GameScreenState extends State<GameScreen> {
             top,
             board.statusRegionFor(PlayerSeat.top)!,
             'top',
+            2,
           ),
           _buildDebugOpponentHand(
             right,
             board.statusRegionFor(PlayerSeat.right)!,
             'right',
+            1,
           ),
           _buildDebugOpponentHand(
             left,
             board.statusRegionFor(PlayerSeat.left)!,
             'left',
+            3,
           ),
           Positioned(
             right: 4,
@@ -2405,6 +2474,7 @@ class _GameScreenState extends State<GameScreen> {
         ? null
         : widget.game.deck.cards.last;
     return GestureDetector(
+      key: drawPileKey,
       onTap: widget.game.currentPlayerIndex != 0
           ? null
           : () {
@@ -2446,6 +2516,12 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   Widget _buildDiscardPile(CardGeometry geometry) {
+    final visibleDiscard = _hideDiscardDuringAiPickup
+        ? null
+        : _preservedDiscardDuringAiDiscard ??
+            (widget.game.discardPile.isEmpty
+                ? null
+                : widget.game.discardPile.last);
     return GestureDetector(
       key: discardPileKey,
       onTap: () {
@@ -2496,13 +2572,13 @@ class _GameScreenState extends State<GameScreen> {
         width: geometry.cardFootprintWidth,
         height: geometry.cardHeight,
         decoration: BoxDecoration(
-          color: widget.game.discardPile.isEmpty
+          color: visibleDiscard == null
               ? Colors.red
               : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
         ),
         child: Center(
-          child: widget.game.discardPile.isEmpty
+          child: visibleDiscard == null
               ? const Text(
                   'DISCARD',
                   style: TextStyle(
@@ -2510,11 +2586,17 @@ class _GameScreenState extends State<GameScreen> {
                     fontWeight: FontWeight.bold,
                   ),
                 )
-              : CardWidget(
-                  card: widget.game.discardPile.last,
-                  selected: false,
-                  geometry: geometry,
-                ),
+                : Opacity(
+                    opacity: _preservedDiscardDuringAiDiscard != null ||
+                            !_animatingCardIds.contains(visibleDiscard.id)
+                        ? 1
+                        : 0,
+                    child: CardWidget(
+                      card: visibleDiscard,
+                      selected: false,
+                      geometry: geometry,
+                    ),
+                  ),
         ),
       ),
     );
@@ -2523,6 +2605,7 @@ class _GameScreenState extends State<GameScreen> {
   void _playAiTurn() {
     if (_isLeaving ||
         _isReplacingGame ||
+        _isAiSequenceRunning ||
         widget.game.phase != GamePhase.playing ||
         widget.game.currentPlayerIndex == 0) {
       return;
@@ -2542,14 +2625,342 @@ class _GameScreenState extends State<GameScreen> {
         return;
       }
 
-      setState(() {
-        aiService.playTurn();
-      });
-      _persistGame();
-      if (widget.game.phase == GamePhase.playing &&
-          widget.game.currentPlayerIndex != 0) {
-        _playAiTurn();
-      }
+      unawaited(_runAiTurn(generation, expectedPlayerIndex));
     });
   }
+
+  bool _isCurrentAiTurn(int generation, int playerIndex) =>
+      mounted &&
+      !_isLeaving &&
+      !_isReplacingGame &&
+      generation == _aiGeneration &&
+      widget.game.phase == GamePhase.playing &&
+      widget.game.currentPlayerIndex == playerIndex &&
+      playerIndex != 0;
+
+  bool _isAiGenerationActive(int generation) =>
+      mounted &&
+      !_isLeaving &&
+      !_isReplacingGame &&
+      generation == _aiGeneration;
+
+  Future<void> _runAiTurn(int generation, int playerIndex) async {
+    if (!_isCurrentAiTurn(generation, playerIndex)) return;
+    final plan = aiService.planTurn();
+    final beforeActions = plan.stateBeforeActions;
+    if (beforeActions == null) {
+      await _persistGame();
+      if (_isCurrentAiTurn(generation, playerIndex)) _playAiTurn();
+      return;
+    }
+
+    setState(() {
+      widget.game.restoreFrom(beforeActions);
+      _isAiSequenceRunning = plan.actions.isNotEmpty;
+    });
+
+    for (final action in plan.actions) {
+      if (!_isCurrentAiTurn(generation, playerIndex)) break;
+      final handKey = _opponentHandAreaKeyFor(playerIndex);
+      final handRect = DragDropService.getGlobalRect(handKey);
+      final ownerIndex = action.ownerPlayerIndex;
+      final drawSourceRect = action.kind == AiTurnActionKind.draw
+          ? DragDropService.getGlobalRect(
+              action.drawSource == AiDrawSource.discard
+                  ? discardPileKey
+                  : drawPileKey,
+            )
+          : null;
+      final beforeMeldRect = action.recoveredJokerIds.isNotEmpty &&
+              ownerIndex != null &&
+              action.meldIndex != null &&
+              action.meldIndex! < _meldKeysForOwner(ownerIndex).length
+          ? DragDropService.getGlobalRect(
+              _meldKeysForOwner(ownerIndex)[action.meldIndex!],
+            )
+          : null;
+
+      setState(() {
+        if (action.kind == AiTurnActionKind.discard) {
+          _preservedDiscardDuringAiDiscard = widget.game.discardPile.isEmpty
+              ? null
+              : widget.game.discardPile.last;
+        } else if (action.kind == AiTurnActionKind.draw &&
+            action.drawSource == AiDrawSource.discard) {
+          _hideDiscardDuringAiPickup = true;
+        }
+        _animatingCardIds
+          ..addAll(action.cardIds)
+          ..addAll(action.recoveredJokerIds);
+        widget.game.restoreFrom(action.stateAfter);
+      });
+
+      await WidgetsBinding.instance.endOfFrame;
+      if (!_isAiGenerationActive(generation)) break;
+
+      Rect? destinationRect;
+      if (action.kind == AiTurnActionKind.discard) {
+        destinationRect = DragDropService.getGlobalRect(discardPileKey);
+      } else if (ownerIndex != null && action.meldIndex != null) {
+        final keys = _meldKeysForOwner(ownerIndex);
+        if (action.meldIndex! < keys.length) {
+          destinationRect = DragDropService.getGlobalRect(keys[action.meldIndex!]);
+        }
+        destinationRect ??= DragDropService.getGlobalRect(
+          _areaKeyForOwner(ownerIndex),
+        );
+      }
+      final handDestination = DragDropService.getGlobalRect(handKey);
+      final movements = <_AiCardMovement>[];
+      if (action.kind == AiTurnActionKind.draw &&
+          drawSourceRect != null &&
+          handRect != null) {
+        final card = _cardById(action.stateAfter, action.cardIds.single);
+        if (card != null) {
+          movements.add(_AiCardMovement(
+            card: card,
+            from: drawSourceRect,
+            to: handRect,
+            revealOnArrival: false,
+            showFaceDuringMovement: action.drawSource == AiDrawSource.discard,
+          ));
+        }
+      }
+      if (handRect != null && destinationRect != null) {
+        for (final id in action.cardIds) {
+          final card = _cardById(action.stateAfter, id);
+          if (card != null) {
+            var cardDestination = destinationRect;
+            if (ownerIndex != null && action.meldIndex != null) {
+              final meld = action.stateAfter.players[ownerIndex]
+                  .melds[action.meldIndex!];
+              final cardIndex = meld.cards.indexWhere((item) => item.id == id);
+              final cardKeys = _meldCardKeysForOwner(ownerIndex);
+              if (cardIndex >= 0 && action.meldIndex! < cardKeys.length &&
+                  cardIndex < cardKeys[action.meldIndex!].length) {
+                cardDestination = DragDropService.getGlobalRect(
+                      cardKeys[action.meldIndex!][cardIndex],
+                    ) ??
+                    cardDestination;
+              }
+            }
+            movements.add(_AiCardMovement(
+              card: card,
+              from: handRect,
+              to: cardDestination,
+              revealOnArrival: true,
+              spreadAtDestination: false,
+            ));
+          }
+        }
+      }
+      if (beforeMeldRect != null && handDestination != null) {
+        for (final id in action.recoveredJokerIds) {
+          final card = _cardById(action.stateAfter, id);
+          if (card != null) {
+            movements.add(_AiCardMovement(
+              card: card,
+              from: beforeMeldRect,
+              to: handDestination,
+              revealOnArrival: false,
+            ));
+          }
+        }
+      }
+
+      final completed = await _animateAiAction(movements);
+      if (!mounted) return;
+      if (!completed) break;
+      setState(() {
+        _animatingCardIds
+          ..removeAll(action.cardIds)
+          ..removeAll(action.recoveredJokerIds);
+        if (action.kind == AiTurnActionKind.discard) {
+          _preservedDiscardDuringAiDiscard = null;
+        } else if (action.kind == AiTurnActionKind.draw &&
+            action.drawSource == AiDrawSource.discard) {
+          _hideDiscardDuringAiPickup = false;
+        }
+      });
+    }
+
+    if (!mounted) return;
+    final stillCurrent = _isAiGenerationActive(generation);
+    setState(() {
+      if (stillCurrent) widget.game.restoreFrom(plan.finalState);
+      _isAiSequenceRunning = false;
+      _animatingCardIds.clear();
+      _preservedDiscardDuringAiDiscard = null;
+      _hideDiscardDuringAiPickup = false;
+    });
+    if (!stillCurrent) return;
+    await _persistGame();
+    if (mounted &&
+        generation == _aiGeneration &&
+        widget.game.phase == GamePhase.playing &&
+        widget.game.currentPlayerIndex != 0) {
+      _playAiTurn();
+    }
+  }
+
+  CardModel? _cardById(Game state, int id) {
+    for (final player in state.players) {
+      for (final card in player.hand) {
+        if (card.id == id) return card;
+      }
+      for (final meld in player.melds) {
+        for (final card in meld.cards) {
+          if (card.id == id) return card;
+        }
+      }
+    }
+    for (final card in state.discardPile) {
+      if (card.id == id) return card;
+    }
+    return null;
+  }
+
+  Future<bool> _animateAiAction(List<_AiCardMovement> movements) async {
+    if (movements.isEmpty ||
+        (MediaQuery.maybeOf(context)?.disableAnimations ?? false)) {
+      return true;
+    }
+    final overlay = Overlay.of(context, rootOverlay: true);
+    final overlayObject = overlay.context.findRenderObject();
+    if (overlayObject is! RenderBox || !overlayObject.hasSize) return true;
+
+    Rect localRect(Rect global) => Rect.fromPoints(
+          overlayObject.globalToLocal(global.topLeft),
+          overlayObject.globalToLocal(global.bottomRight),
+        );
+
+    _activeAiMovements = [
+      for (final movement in movements)
+        _AiCardMovement(
+          card: movement.card,
+          from: localRect(movement.from),
+          to: localRect(movement.to),
+          revealOnArrival: movement.revealOnArrival,
+          showFaceDuringMovement: movement.showFaceDuringMovement,
+          spreadAtDestination: movement.spreadAtDestination,
+        ),
+    ];
+    final controller = AnimationController(
+      vsync: this,
+      duration: widget.aiActionDuration,
+    );
+    _aiActionController = controller;
+    _aiMovementEntry = OverlayEntry(builder: _buildAiMovementOverlay);
+    overlay.insert(_aiMovementEntry!);
+    try {
+      await controller.forward().orCancel;
+      return true;
+    } on TickerCanceled {
+      return false;
+    } finally {
+      _removeAiMovementOverlay();
+      if (identical(_aiActionController, controller)) {
+        _aiActionController = null;
+        controller.dispose();
+      }
+      _activeAiMovements = const [];
+    }
+  }
+
+  Widget _buildAiMovementOverlay(BuildContext context) {
+    final controller = _aiActionController;
+    if (controller == null) return const SizedBox.shrink();
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, child) {
+        final t = Curves.easeInOutCubic.transform(controller.value);
+        final count = _activeAiMovements.length;
+        return IgnorePointer(
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              for (var index = 0; index < count; index++)
+                _buildMovingCard(_activeAiMovements[index], index, count, t),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildMovingCard(
+    _AiCardMovement movement,
+    int index,
+    int count,
+    double t,
+  ) {
+    final cardWidth = movement.to.width.clamp(24.0, 56.0).toDouble();
+    final cardHeight = cardWidth * CardGeometry.cardAspectRatio;
+    final spread = (index - (count - 1) / 2) * 20.0;
+    final fromCenter = movement.from.center + Offset(spread, 0);
+    final toCenter = movement.to.center +
+        (movement.spreadAtDestination ? Offset(spread, 0) : Offset.zero);
+    final center = Offset.lerp(fromCenter, toCenter, t)!;
+    final geometry = CardGeometry.fromWidth(
+      cardWidth,
+      allowBelowMinimum: true,
+    );
+    final showFace = kDebugMode && _showOpponentCards ||
+        movement.showFaceDuringMovement ||
+        (movement.revealOnArrival && t >= .78);
+    return Positioned(
+      left: center.dx - cardWidth / 2,
+      top: center.dy - cardHeight / 2,
+      child: KeyedSubtree(
+        key: ValueKey('ai-moving-card-${movement.card.id}'),
+        child: showFace
+            ? DefaultTextStyle.merge(
+                style: const TextStyle(color: Colors.black),
+                child: CardWidget(
+                  card: movement.card,
+                  selected: false,
+                  geometry: geometry,
+                ),
+              )
+            : CardBackWidget(geometry: geometry, deck: movement.card.deck),
+      ),
+    );
+  }
+
+  void _removeAiMovementOverlay() {
+    _aiMovementEntry?.remove();
+    _aiMovementEntry?.dispose();
+    _aiMovementEntry = null;
+  }
+
+  void _cancelAiAnimation() {
+    _isAiSequenceRunning = false;
+    _removeAiMovementOverlay();
+    final controller = _aiActionController;
+    _aiActionController = null;
+    controller?.stop(canceled: true);
+    controller?.dispose();
+    _activeAiMovements = const [];
+    _animatingCardIds.clear();
+    _preservedDiscardDuringAiDiscard = null;
+    _hideDiscardDuringAiPickup = false;
+  }
+}
+
+class _AiCardMovement {
+  final CardModel card;
+  final Rect from;
+  final Rect to;
+  final bool revealOnArrival;
+  final bool showFaceDuringMovement;
+  final bool spreadAtDestination;
+
+  const _AiCardMovement({
+    required this.card,
+    required this.from,
+    required this.to,
+    required this.revealOnArrival,
+    this.showFaceDuringMovement = false,
+    this.spreadAtDestination = true,
+  });
 }

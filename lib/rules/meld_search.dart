@@ -65,17 +65,28 @@ class MeldSearch {
   static MeldSearchResult findOptimalMelds(Iterable<CardModel> input) =>
       _find(input, requireOpening: false);
 
-  /// Finds the best combination worth at least 51 opening points.
+  /// Finds the best combination that reaches 51 opening points.
   ///
   /// If no combination reaches 51, returns [MeldSearchResult] with
   /// [MeldSearchResult.openingPossible] false, no melds, and all unique input
-  /// cards left in [MeldSearchResult.remainingCards].
-  static MeldSearchResult findOpening(Iterable<CardModel> input) =>
-      _find(input, requireOpening: true);
+  /// cards left in [MeldSearchResult.remainingCards]. [pointsAlreadyCommitted]
+  /// lets an opening interrupted after one or more melds resume using the
+  /// points already recorded by the player. [totalPoints] remains the points
+  /// contributed by this search only.
+  static MeldSearchResult findOpening(
+    Iterable<CardModel> input, {
+    int pointsAlreadyCommitted = 0,
+  }) =>
+      _find(
+        input,
+        requireOpening: true,
+        pointsAlreadyCommitted: pointsAlreadyCommitted,
+      );
 
   static MeldSearchResult _find(
     Iterable<CardModel> input, {
     required bool requireOpening,
+    int pointsAlreadyCommitted = 0,
   }) {
     final cards = _canonicalUniqueCards(input);
     final candidates = _generateCandidates(cards);
@@ -143,7 +154,10 @@ class MeldSearch {
     final frontier = solve(fullMask);
     _Solution? chosen;
     for (final solution in frontier) {
-      if (requireOpening && solution.totalPoints < 51) continue;
+      if (requireOpening &&
+          solution.totalPoints + pointsAlreadyCommitted < 51) {
+        continue;
+      }
       if (chosen == null || _compareSolutions(
             solution,
             chosen,

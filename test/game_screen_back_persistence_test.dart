@@ -11,6 +11,7 @@ import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/screens/dealer_selection_screen.dart';
 import 'package:rabino_frances/screens/game_screen.dart';
 import 'package:rabino_frances/services/game_persistence.dart';
+import 'package:rabino_frances/services/ai_service.dart';
 import 'package:rabino_frances/services/player_name_settings.dart';
 
 class DelayedPersistence implements GamePersistence {
@@ -248,6 +249,93 @@ void main() {
       expectedCount,
       reason: 'Expected save $expectedCount did not start after bounded pumps.',
     );
+  }
+
+  Future<void> pumpAiTurnToCompletion(
+    WidgetTester tester,
+    Game game,
+  ) async {
+    final plan = AiService(game: game).planTurn();
+    final actions = plan.actions;
+    expect(actions, isNotEmpty, reason: 'Fixture must produce an AI action.');
+    expect(plan.stateBeforeActions, isNotNull);
+
+    bool actionApplied(Game beforeAction, AiTurnAction action) {
+      if (action.kind == AiTurnActionKind.draw) {
+        return game.players[action.ownerPlayerIndex!]
+            .hand
+            .any((card) => card.id == action.cardIds.single);
+      }
+      if (action.kind == AiTurnActionKind.discard) {
+        final actorHadCard = beforeAction.players[beforeAction.currentPlayerIndex]
+            .hand
+            .any((card) => card.id == action.cardIds.single);
+        return actorHadCard &&
+            !beforeAction.discardPile
+                .any((card) => card.id == action.cardIds.single) &&
+            game.discardPile.isNotEmpty &&
+            game.discardPile.last.id == action.cardIds.single;
+      }
+      final owner = action.ownerPlayerIndex;
+      final meldIndex = action.meldIndex;
+      if (owner == null ||
+          meldIndex == null ||
+          meldIndex >= game.players[owner].melds.length) {
+        return false;
+      }
+      final player = game.players[owner];
+      final beforeMeldIds = meldIndex < beforeAction.players[owner].melds.length
+          ? beforeAction.players[owner].melds[meldIndex].cards
+              .map((card) => card.id)
+              .toSet()
+          : <int>{};
+      final actorHandBefore = beforeAction.players[beforeAction.currentPlayerIndex]
+          .hand
+          .map((card) => card.id)
+          .toSet();
+      if (!action.cardIds.every(actorHandBefore.contains) ||
+          action.cardIds.any(beforeMeldIds.contains)) {
+        return false;
+      }
+      final ids = player.melds[meldIndex].cards.map((card) => card.id).toSet();
+      return action.cardIds.every(ids.contains) &&
+          action.recoveredJokerIds.every(
+            (id) => player.hand.any((card) => card.id == id),
+          );
+    }
+
+    for (var index = 0; index < actions.length; index++) {
+      final action = actions[index];
+      final beforeAction = index == 0
+          ? plan.stateBeforeActions!
+          : actions[index - 1].stateAfter;
+      final movingCard = find.byKey(
+        ValueKey('ai-moving-card-${action.cardIds.first}'),
+      );
+      for (var tick = 0;
+          tick < 15 && !actionApplied(beforeAction, action);
+          tick++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        actionApplied(beforeAction, action),
+        isTrue,
+        reason: 'AI ${action.kind} action did not apply after bounded fake-time steps.',
+      );
+      for (var frame = 0; frame < 8 && movingCard.evaluate().isEmpty; frame++) {
+        await tester.pump();
+      }
+      expect(
+        movingCard,
+        findsOneWidget,
+        reason: 'AI animation for ${action.cardIds.first} did not start after bounded fake-time steps.',
+      );
+      await tester.pump(); // Start this action's ticker at t=0.
+      await tester.pump(
+        aiActionAnimationDuration + const Duration(milliseconds: 1),
+      );
+      await tester.pump();
+    }
   }
 
   Future<void> pumpAiGameDirectly(
@@ -489,8 +577,7 @@ void main() {
     expect(find.byType(GameScreen), findsOneWidget);
     expect(persistence.replacementSaveCount, 0);
 
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump();
+    await pumpAiTurnToCompletion(tester, game);
     expect(game.currentPlayerIndex, 0);
     expect(game.turnId, initialTurnId + 1);
     expect(persistence.oldGameSaveCount, 1);
@@ -614,8 +701,7 @@ void main() {
     expect(game.currentPlayerIndex, 1);
     expect(game.turnId, initialTurnId);
 
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump();
+    await pumpAiTurnToCompletion(tester, game);
     expect(game.currentPlayerIndex, 0);
     expect(game.turnId, initialTurnId + 1);
     expect(persistence.oldGameSaveCount, 1);
@@ -866,8 +952,7 @@ void main() {
     expect(game.currentPlayerIndex, 1);
     expect(game.turnId, initialTurnId);
 
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump();
+    await pumpAiTurnToCompletion(tester, game);
     await pumpUntilSaveCount(tester, () => persistence.saveCount, 2);
     expect(game.currentPlayerIndex, 0);
     expect(game.phase, GamePhase.playing);
@@ -1021,15 +1106,114 @@ void main() {
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
 
     expect(find.byType(GameScreen), findsOneWidget);
     expect(find.text('No se pudo guardar la partida.'), findsOneWidget);
     expect(persistenceErrors,
         ['Failed to save game: Bad state: controlled save failure']);
+    await pumpAiTurnToCompletion(tester, game);
     expect(game.currentPlayerIndex, 0);
     expect(game.phase, GamePhase.playing);
     expect(game.players[1].hand, hasLength(initialAiHandLength));
+    expect(persistence.saveCount, 2);
+  });
+
+  testWidgets('failed leave save resumes an interrupted two-meld AI opening', (
+    tester,
+  ) async {
+    final errors = <String>[];
+    final persistence = FailOncePersistence()..failNextSave = true;
+    final deck = Deck()..cards.clear();
+    final game = Game(
+      deck: deck,
+      players: [Player('You'), Player('Esperanza')],
+    )
+      ..currentPlayerIndex = 1
+      ..firstTurnOfRound = false
+      ..hasDrawnThisTurn = true;
+    game.players[1].hand.addAll(const [
+      CardModel(id: 940, rank: 13, suit: SpanishSuit.bastos),
+      CardModel(id: 941, rank: 13, suit: SpanishSuit.copas),
+      CardModel(id: 942, rank: 13, suit: SpanishSuit.oros),
+      CardModel(id: 943, rank: 7, suit: SpanishSuit.oros),
+      CardModel(id: 944, rank: 8, suit: SpanishSuit.oros),
+      CardModel(id: 945, rank: 9, suit: SpanishSuit.oros),
+      CardModel(id: 946, rank: 2, suit: SpanishSuit.copas),
+      CardModel(id: 947, rank: 3, suit: SpanishSuit.bastos),
+    ]);
+    final expectedIds = [
+      ...game.deck.cards,
+      ...game.discardPile,
+      ...game.players.expand((player) => player.hand),
+      ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toSet();
+    final initialPlan = AiService(game: game).planTurn();
+    expect(initialPlan.actions, hasLength(3));
+    expect(initialPlan.actions.first.kind, AiTurnActionKind.newMeld);
+    expect(initialPlan.actions.first.stateAfter.players[1].openingPoints,
+        lessThan(51));
+
+    await pumpHostEntranceBeforeAiDeadline(
+      tester,
+      game: game,
+      persistence: persistence,
+      onPersistenceError: errors.add,
+    );
+    final firstMeldMovement = find.byKey(ValueKey(
+      'ai-moving-card-${initialPlan.actions.first.cardIds.first}',
+    ));
+    for (var tick = 0;
+        tick < 15 && game.players[1].melds.isEmpty;
+        tick++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(game.players[1].melds, hasLength(1));
+    expect(game.players[1].openingState, OpeningState.inProgress);
+    expect(game.players[1].openingPoints, lessThan(51));
+    for (var frame = 0;
+        frame < 8 && firstMeldMovement.evaluate().isEmpty;
+        frame++) {
+      await tester.pump();
+    }
+    expect(firstMeldMovement, findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(GameScreen), findsOneWidget);
+    expect(find.text('No se pudo guardar la partida.'), findsOneWidget);
+    expect(errors, ['Failed to save game: Bad state: controlled save failure']);
+    expect(game.players[1].melds, hasLength(1));
+    expect(game.players[1].openingState, OpeningState.inProgress);
+    expect(game.players[1].openingPoints, lessThan(51));
+    expect(persistence.saveCount, 1);
+
+    await pumpAiTurnToCompletion(tester, game);
+    await pumpUntilSaveCount(tester, () => persistence.saveCount, 2);
+    expect(game.players[1].hasOpened, isTrue);
+    expect(game.players[1].openingState, OpeningState.completed);
+    expect(game.players[1].openingPoints, 54);
+    expect(game.players[1].openingMeldCardIds, isEmpty);
+    expect(game.players[1].melds, hasLength(2));
+    expect(game.players[1].hand, hasLength(1));
+    expect(game.currentPlayerIndex, 0);
+    expect(game.turnId, 1);
+    expect(game.matchHistory, isEmpty);
+    expect(persistence.saveCount, 2);
+    final finalIds = [
+      ...game.deck.cards,
+      ...game.discardPile,
+      ...game.players.expand((player) => player.hand),
+      ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toList();
+    expect(finalIds, hasLength(expectedIds.length));
+    expect(finalIds.toSet(), expectedIds);
+    expect(finalIds.toSet(), hasLength(finalIds.length));
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(game.currentPlayerIndex, 0);
+    expect(game.turnId, 1);
     expect(persistence.saveCount, 2);
   });
 }

@@ -9,16 +9,82 @@ import '../rules/meld_search.dart';
 import '../rules/natural_pair_matching.dart';
 import '../rules/rabino_rules.dart';
 
+/// Change this value to adjust every AI card movement animation.
+const Duration aiActionAnimationDuration = Duration(milliseconds: 500);
+
+enum AiTurnActionKind { draw, newMeld, meldExtension, discard }
+
+enum AiDrawSource { stock, discard }
+
+/// One already-validated action from a simulated AI turn.
+class AiTurnAction {
+  final AiTurnActionKind kind;
+  final List<int> cardIds;
+  final List<int> recoveredJokerIds;
+  final int? ownerPlayerIndex;
+  final int? meldIndex;
+  final AiDrawSource? drawSource;
+  final Game stateAfter;
+
+  AiTurnAction({
+    required this.kind,
+    required List<int> cardIds,
+    List<int> recoveredJokerIds = const [],
+    this.ownerPlayerIndex,
+    this.meldIndex,
+    this.drawSource,
+    required this.stateAfter,
+  })  : cardIds = List<int>.unmodifiable(cardIds),
+        recoveredJokerIds = List<int>.unmodifiable(recoveredJokerIds);
+}
+
+class AiTurnPlan {
+  final Game? stateBeforeActions;
+  final List<AiTurnAction> actions;
+  final Game finalState;
+
+  AiTurnPlan({
+    required this.stateBeforeActions,
+    required List<AiTurnAction> actions,
+    required this.finalState,
+  }) : actions = List<AiTurnAction>.unmodifiable(actions);
+}
+
 class AiService {
   final Game game;
+  final void Function(AiTurnAction action)? onAction;
+  final void Function(Game state)? onInitialState;
 
-  AiService({required this.game});
+  AiService({
+    required this.game,
+    this.onAction,
+    this.onInitialState,
+  });
+
+  /// Runs the normal strategy on a deep copy and returns its ordered actions.
+  /// The live game is not mutated while the plan is being computed.
+  AiTurnPlan planTurn() {
+    final preview = game.deepCopy();
+    final actions = <AiTurnAction>[];
+    Game? beforeActions;
+    AiService(game: preview, onAction: actions.add, onInitialState: (state) {
+      beforeActions = state;
+    }).playTurn();
+    return AiTurnPlan(
+      stateBeforeActions: beforeActions,
+      actions: actions,
+      finalState: preview.deepCopy(),
+    );
+  }
 
   void playTurn() {
     if (game.phase != GamePhase.playing) return;
     final playerIndex = game.currentPlayerIndex;
 
+    var initialStateReported = false;
     if (!game.hasDrawnThisTurn) {
+      final beforeDraw = game.deepCopy();
+      final handIdsBefore = game.currentPlayer.hand.map((card) => card.id).toSet();
       var drewFromDiscard = false;
       if (game.canDraw() &&
           game.discardPile.isNotEmpty &&
@@ -27,7 +93,23 @@ class AiService {
             DiscardPickupResult.pickedUp;
       }
       if (!drewFromDiscard && !game.drawCard()) return;
+      onInitialState?.call(beforeDraw);
+      initialStateReported = true;
+      final drawnCards = game.currentPlayer.hand
+          .where((card) => !handIdsBefore.contains(card.id))
+          .toList();
+      if (drawnCards.length == 1) {
+        onAction?.call(AiTurnAction(
+          kind: AiTurnActionKind.draw,
+          cardIds: [drawnCards.single.id],
+          ownerPlayerIndex: playerIndex,
+          drawSource: drewFromDiscard ? AiDrawSource.discard : AiDrawSource.stock,
+          stateAfter: game.deepCopy(),
+        ));
+      }
     }
+
+    if (!initialStateReported) onInitialState?.call(game.deepCopy());
 
     _openIfPossible(playerIndex);
     if (game.phase != GamePhase.playing ||
@@ -52,7 +134,17 @@ class AiService {
       return;
     }
 
-    game.discardCard(_selectDiscardIndex(playerIndex));
+    final discardIndex = _selectDiscardIndex(playerIndex);
+    final discardedCard = game.currentPlayer.hand[discardIndex];
+    game.discardCard(discardIndex);
+    if (game.discardPile.isNotEmpty &&
+        game.discardPile.last.id == discardedCard.id) {
+      onAction?.call(AiTurnAction(
+        kind: AiTurnActionKind.discard,
+        cardIds: [discardedCard.id],
+        stateAfter: game.deepCopy(),
+      ));
+    }
   }
 
   int _selectDiscardIndex(int playerIndex) {
@@ -412,7 +504,7 @@ class AiService {
     }
     if (indexes.length != candidate.cards.length) return false;
 
-    return game.createMeldWithArrangement(
+    final created = game.createMeldWithArrangement(
       indexes,
       Meld(
         cards: candidate.cards,
@@ -420,6 +512,16 @@ class AiService {
       ),
       selectedPoints: candidate.points,
     ).success;
+    if (created) {
+      onAction?.call(AiTurnAction(
+        kind: AiTurnActionKind.newMeld,
+        cardIds: candidate.cards.map((card) => card.id).toList(),
+        ownerPlayerIndex: playerIndex,
+        meldIndex: player.melds.length - 1,
+        stateAfter: game.deepCopy(),
+      ));
+    }
+    return created;
   }
 
   _AiExtensionMove? _findExtensionMove(int playerIndex) {
@@ -533,11 +635,29 @@ class AiService {
     return firstJokerRecovery ?? firstOrdinaryMove;
   }
 
-  bool _applyExtension(_AiExtensionMove move) => game.applyTableMeldAddition(
-        move.target,
-        move.handIndexes,
-        move.alternative,
-      );
+  bool _applyExtension(_AiExtensionMove move) {
+    final player = game.players[game.currentPlayerIndex];
+    final addedIds = move.handIndexes.map((index) => player.hand[index].id).toList();
+    final recoveredIds = move.alternative.retrievedJokers
+        .map((card) => card.id)
+        .toList();
+    final applied = game.applyTableMeldAddition(
+      move.target,
+      move.handIndexes,
+      move.alternative,
+    );
+    if (applied) {
+      onAction?.call(AiTurnAction(
+        kind: AiTurnActionKind.meldExtension,
+        cardIds: addedIds,
+        recoveredJokerIds: recoveredIds,
+        ownerPlayerIndex: move.target.ownerPlayerIndex,
+        meldIndex: move.target.meldIndex,
+        stateAfter: game.deepCopy(),
+      ));
+    }
+    return applied;
+  }
 
   Iterable<int> _participatingOwnerIndexes() sync* {
     for (var index = 0; index < game.players.length; index++) {
@@ -614,7 +734,12 @@ class AiService {
     final player = game.players[playerIndex];
     if (player.hasOpened || game.phase != GamePhase.playing) return;
 
-    final opening = MeldSearch.findOpening(player.hand);
+    final opening = MeldSearch.findOpening(
+      player.hand,
+      pointsAlreadyCommitted: player.openingState == OpeningState.inProgress
+          ? player.openingPoints
+          : 0,
+    );
     if (opening.openingPossible != true) return;
 
     for (final candidate in opening.melds) {
@@ -639,6 +764,13 @@ class AiService {
       ).success) {
         return;
       }
+      onAction?.call(AiTurnAction(
+        kind: AiTurnActionKind.newMeld,
+        cardIds: candidate.cards.map((card) => card.id).toList(),
+        ownerPlayerIndex: playerIndex,
+        meldIndex: player.melds.length - 1,
+        stateAfter: game.deepCopy(),
+      ));
     }
   }
 }

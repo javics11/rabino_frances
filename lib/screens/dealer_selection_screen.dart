@@ -14,6 +14,8 @@ import '../widgets/card_widget.dart';
 import '../widgets/meld_orientation.dart';
 import 'game_screen.dart';
 
+const Duration dealerSelectionTransitionDelay = Duration(seconds: 2);
+
 const bool _logSaveStackTraces = bool.fromEnvironment(
   'LOG_SAVE_STACK_TRACES',
   defaultValue: false,
@@ -234,7 +236,7 @@ class _DealerSelectionScreenState extends State<DealerSelectionScreen> {
         _transitionTimer != null) {
       return;
     }
-    _transitionTimer = Timer(const Duration(seconds: 3), () async {
+    _transitionTimer = Timer(dealerSelectionTransitionDelay, () async {
       _transitionTimer = null;
       if (!mounted ||
           _isLeaving ||

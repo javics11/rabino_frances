@@ -139,6 +139,40 @@ void main() {
     return game;
   }
 
+  testWidgets('first-round transition begins after the two-second delay', (
+    tester,
+  ) async {
+    expect(dealerSelectionTransitionDelay, const Duration(seconds: 2));
+    final game = completedSelectionGame()..startingPlayerIndex = 0;
+    final persistence = _RetryPersistence()..failTransitionOnce = false;
+    await tester.pumpWidget(MaterialApp(
+      home: DealerSelectionScreen(
+        game: game,
+        persistence: persistence,
+        playerNameSettings: InMemoryPlayerNameSettings(),
+      ),
+    ));
+
+    await tester.pump(dealerSelectionTransitionDelay -
+        const Duration(milliseconds: 1));
+    expect(game.phase, GamePhase.readyForNextMatch);
+    expect(game.players.every((player) => player.hand.isEmpty), isTrue);
+    expect(persistence.successfulTransitionWrites, 0);
+    expect(find.byType(DealerSelectionScreen), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pump();
+    expect(game.phase, GamePhase.playing);
+    expect(game.dealerSelection, isNull);
+    expect(persistence.successfulTransitionWrites, 1);
+    expect(find.byType(GameScreen), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(find.byType(DealerSelectionScreen), findsNothing);
+    expect(game.players[0].hand, hasLength(15));
+    expect(game.players[1].hand, hasLength(14));
+  });
+
   testWidgets('failed dealer selection leave can be retried', (tester) async {
     final persistenceErrors = <String>[];
     final game = _selectionGame();
@@ -244,7 +278,7 @@ void main() {
     expect(game.dealerSelection, isNotNull);
     expect(persistence.successfulTransitionWrites, 0);
 
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(dealerSelectionTransitionDelay);
     await tester.pump();
     expect(persistence.successfulTransitionWrites, 1);
     await pumpCurrentGameNavigation(tester);
@@ -276,7 +310,7 @@ void main() {
       onPersistenceError: errors.add,
     );
 
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(dealerSelectionTransitionDelay);
     await tester.pump();
     final retryButton = find.byKey(
       const ValueKey('retry-first-match-button'),
@@ -306,7 +340,7 @@ void main() {
 
     await tester.tap(retryButton);
     await tester.pump();
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(dealerSelectionTransitionDelay);
     await tester.pump();
     expect(persistence.successfulTransitionWrites, 1);
     await pumpCurrentGameNavigation(tester);
@@ -390,7 +424,7 @@ void main() {
     expect(persistence.failedTransitionWrites, 1);
     await tester.tap(retryButton);
     await tester.pump();
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(dealerSelectionTransitionDelay);
     await tester.pumpAndSettle();
     expect(find.byType(GameScreen), findsOneWidget);
     expect(find.byType(DealerSelectionScreen), findsNothing);

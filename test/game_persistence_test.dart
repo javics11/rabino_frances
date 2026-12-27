@@ -10,6 +10,8 @@ import 'package:rabino_frances/models/game_state.dart';
 import 'package:rabino_frances/models/meld.dart';
 import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
+import 'package:rabino_frances/rules/rabino_rules.dart';
+import 'package:rabino_frances/services/ai_service.dart';
 import 'package:rabino_frances/services/game_persistence.dart';
 import 'package:rabino_frances/services/game_factory.dart';
 import 'package:rabino_frances/services/game_service.dart';
@@ -345,6 +347,104 @@ void main() {
     expect(restored.currentPlayer.melds, isEmpty);
     expect(restored.hasDrawnThisTurn, isTrue);
     expect(restored.deck.cards.length, game.deck.cards.length);
+  });
+
+  test('AI resumes a two-meld opening interrupted across Save and Continue', () async {
+    SharedPreferences.setMockInitialValues({});
+    final deck = Deck()..cards.clear();
+    final players = [Player('You'), Player('AI')];
+    final game = Game(deck: deck, players: players)
+      ..currentPlayerIndex = 1
+      ..firstTurnOfRound = false
+      ..hasDrawnThisTurn = true;
+    players[1].hand.addAll(const [
+      CardModel(id: 740, rank: 13, suit: SpanishSuit.bastos),
+      CardModel(id: 741, rank: 13, suit: SpanishSuit.copas),
+      CardModel(id: 742, rank: 13, suit: SpanishSuit.oros),
+      CardModel(id: 743, rank: 7, suit: SpanishSuit.oros),
+      CardModel(id: 744, rank: 8, suit: SpanishSuit.oros),
+      CardModel(id: 745, rank: 9, suit: SpanishSuit.oros),
+      CardModel(id: 746, rank: 2, suit: SpanishSuit.copas),
+      CardModel(id: 747, rank: 3, suit: SpanishSuit.bastos),
+    ]);
+    final expectedIds = [
+      ...game.deck.cards,
+      ...game.discardPile,
+      ...game.players.expand((player) => player.hand),
+      ...game.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toSet();
+
+    final initialPlan = AiService(game: game).planTurn();
+    expect(initialPlan.actions, hasLength(3));
+    final firstMeldAction = initialPlan.actions.first;
+    expect(firstMeldAction.kind, AiTurnActionKind.newMeld);
+    expect(initialPlan.actions[1].kind, AiTurnActionKind.newMeld);
+    final interrupted = firstMeldAction.stateAfter;
+    expect(interrupted.currentPlayer.openingState, OpeningState.inProgress);
+    expect(interrupted.currentPlayer.openingPoints, greaterThan(0));
+    expect(interrupted.currentPlayer.openingPoints, lessThan(51));
+    expect(interrupted.currentPlayer.melds, hasLength(1));
+    final secondMeldPoints =
+        initialPlan.actions[1].stateAfter.currentPlayer.openingPoints -
+            interrupted.currentPlayer.openingPoints;
+    expect(secondMeldPoints, greaterThan(0));
+    expect(secondMeldPoints, lessThan(51));
+
+    game.restoreFrom(interrupted);
+    final persistence = const SharedPreferencesGamePersistence();
+    await persistence.saveGame(game);
+    final restored = await persistence.loadGame();
+    expect(restored, isNotNull);
+    expect(restored!.currentPlayer.openingState, OpeningState.inProgress);
+    expect(restored.currentPlayer.openingPoints, interrupted.currentPlayer.openingPoints);
+    expect(restored.currentPlayer.openingMeldCardIds,
+        interrupted.currentPlayer.openingMeldCardIds);
+    expect(restored.currentPlayer.melds, hasLength(1));
+
+    final resumedPlan = AiService(game: restored).planTurn();
+    expect(resumedPlan.actions.first.kind, AiTurnActionKind.newMeld);
+    expect(resumedPlan.actions.first.cardIds.toSet(),
+        initialPlan.actions[1].cardIds.toSet());
+    expect(resumedPlan.finalState.players[1].hasOpened, isTrue);
+    expect(resumedPlan.finalState.players[1].openingPoints, 54);
+    expect(resumedPlan.actions.last.kind, AiTurnActionKind.discard);
+
+    AiService(game: restored).playTurn();
+    expect(restored.players[1].hasOpened, isTrue);
+    expect(restored.players[1].openingState, OpeningState.completed);
+    expect(restored.players[1].openingPoints, 54);
+    expect(restored.players[1].openingMeldCardIds, isEmpty);
+    expect(restored.players[1].melds, hasLength(2));
+    expect(restored.players[1].hand, hasLength(1));
+    expect(restored.currentPlayerIndex, 0);
+    expect(restored.turnId, 1);
+    expect(restored.phase, GamePhase.playing);
+    expect(restored.matchHistory, isEmpty);
+    final meldPoints = restored.players[1].melds.fold<int>(
+      0,
+      (total, meld) => total + RabinoRules.meldPoints(meld)!,
+    );
+    expect(meldPoints, 54);
+    final finalCards = [
+      ...restored.deck.cards,
+      ...restored.discardPile,
+      ...restored.players.expand((player) => player.hand),
+      ...restored.players.expand((player) => player.melds).expand((meld) => meld.cards),
+    ].map((card) => card.id).toList();
+    expect(finalCards, hasLength(expectedIds.length));
+    expect(finalCards.toSet(), expectedIds);
+    expect(finalCards.toSet(), hasLength(finalCards.length));
+
+    await persistence.saveGame(restored);
+    final continued = await persistence.loadGame();
+    expect(continued, isNotNull);
+    expect(continued!.players[1].openingState, OpeningState.completed);
+    expect(continued.players[1].openingPoints, 54);
+    expect(continued.players[1].melds, hasLength(2));
+    expect(continued.players[1].hand, hasLength(1));
+    expect(continued.currentPlayerIndex, 0);
+    expect(continued.turnId, 1);
+    expect(continued.matchHistory, isEmpty);
   });
 
   test('persistence preserves an immediate discard pickup for cancellation', () async {

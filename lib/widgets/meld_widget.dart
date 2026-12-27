@@ -15,6 +15,7 @@ class MeldWidget extends StatelessWidget {
   final ValueChanged<Offset>? onTap;
   final GlobalKey? meldKey;
   final List<GlobalKey>? cardKeys;
+  final Set<int> hiddenCardIds;
   /// Presentation-only orientation for this meld.
   final MeldOrientation orientation;
   final CardGeometry geometry;
@@ -26,6 +27,7 @@ class MeldWidget extends StatelessWidget {
     this.onTap,
     this.meldKey,
     this.cardKeys,
+    this.hiddenCardIds = const {},
     this.orientation = MeldOrientation.horizontal,
     this.geometry = CardGeometry.desktop,
     this.projection,
@@ -74,11 +76,16 @@ class MeldWidget extends StatelessWidget {
                   child: SizedBox(
                     key: cardKeys != null ? cardKeys![index] : null,
                     width: geometry.cardWidth,
-                    child: CardWidget(
-                      card: meld.cards[index],
-                      selected: false,
-                      geometry: geometry,
-                      cornerLayout: CardCornerLayout.vertical,
+                    child: Opacity(
+                      opacity: hiddenCardIds.contains(meld.cards[index].id)
+                          ? 0
+                          : 1,
+                      child: CardWidget(
+                        card: meld.cards[index],
+                        selected: false,
+                        geometry: geometry,
+                        cornerLayout: CardCornerLayout.vertical,
+                      ),
                     ),
                   ),
                 );
@@ -94,11 +101,14 @@ class MeldWidget extends StatelessWidget {
                       child: SizedBox(
                         key: cardKeys != null ? cardKeys![cardIndex] : null,
                         width: geometry.cardWidth,
-                        child: CardWidget(
-                          card: card,
-                          selected: false,
-                          geometry: geometry,
-                          cornerLayout: CardCornerLayout.vertical,
+                        child: Opacity(
+                          opacity: hiddenCardIds.contains(card.id) ? 0 : 1,
+                          child: CardWidget(
+                            card: card,
+                            selected: false,
+                            geometry: geometry,
+                            cornerLayout: CardCornerLayout.vertical,
+                          ),
                         ),
                       ),
                     )
@@ -142,11 +152,14 @@ class MeldWidget extends StatelessWidget {
                     child: SizedBox(
                       key: cardKeys != null ? cardKeys![cardIndex] : null,
                       width: geometry.cardWidth,
-                      child: CardWidget(
-                        card: card,
-                        selected: false,
-                        geometry: geometry,
-                        cornerLayout: CardCornerLayout.horizontal,
+                      child: Opacity(
+                        opacity: hiddenCardIds.contains(card.id) ? 0 : 1,
+                        child: CardWidget(
+                          card: card,
+                          selected: false,
+                          geometry: geometry,
+                          cornerLayout: CardCornerLayout.horizontal,
+                        ),
                       ),
                     ),
                   )

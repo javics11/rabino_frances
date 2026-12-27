@@ -18,6 +18,7 @@ class MeldAreaWidget extends StatelessWidget {
   final GlobalKey? areaKey;
   final List<GlobalKey>? meldKeys;
   final List<List<GlobalKey>>? meldCardKeys;
+  final Set<int> hiddenCardIds;
   final int? hoveredMeldIndex;
   final bool? hoveredMeldBefore;
   final int? newMeldInsertionIndex;
@@ -40,6 +41,7 @@ class MeldAreaWidget extends StatelessWidget {
     this.areaKey,
     this.meldKeys,
     this.meldCardKeys,
+    this.hiddenCardIds = const {},
     this.hoveredMeldIndex,
     this.hoveredMeldBefore,
     this.newMeldInsertionIndex,
@@ -219,6 +221,7 @@ class MeldAreaWidget extends StatelessWidget {
                                       cardKeys: meldCardKeys != null
                                           ? meldCardKeys![index]
                                           : null,
+                                      hiddenCardIds: hiddenCardIds,
                                       onTap: onMeldTapped == null
                                           ? null
                                           : (position) =>

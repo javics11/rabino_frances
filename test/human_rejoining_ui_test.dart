@@ -7,6 +7,7 @@ import 'package:rabino_frances/models/player.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
 import 'package:rabino_frances/screens/game_screen.dart';
 import 'package:rabino_frances/models/deck.dart';
+import 'package:rabino_frances/services/ai_service.dart';
 
 Game pendingRejoiningGame() {
   final game = Game(
@@ -142,17 +143,51 @@ void main() {
       ..clear()
       ..add(const CardModel(id: 900, rank: 2, suit: SpanishSuit.bastos));
     game.hasDrawnThisTurn = true;
-    await tester.pump(const Duration(seconds: 1));
+    final aiPlan = AiService(game: game).planTurn();
+    expect(aiPlan.actions, hasLength(1));
+    final movingCard = find.byKey(
+      ValueKey('ai-moving-card-${aiPlan.actions.single.cardIds.first}'),
+    );
+    for (var tick = 0;
+        tick < 15 && game.phase != GamePhase.awaitingRejoinDecision;
+        tick++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(game.phase, GamePhase.awaitingRejoinDecision);
+    for (var frame = 0; frame < 8 && movingCard.evaluate().isEmpty; frame++) {
+      await tester.pump();
+    }
+    expect(movingCard, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('human-rejoining-title')),
+      findsNothing,
+      reason: 'The rejoining decision waits for the closing animation.',
+    );
+    await tester.pump(); // Start the closing-action ticker at t=0.
+    await tester.pump(
+      aiActionAnimationDuration + const Duration(milliseconds: 1),
+    );
+    await tester.pump();
 
     expect(game.phase, GamePhase.awaitingRejoinDecision);
+    expect(find.byKey(const ValueKey('human-rejoining-title')), findsOneWidget);
 
+    final acceptFinder = find.byKey(
+      const ValueKey('accept-human-rejoining'),
+    );
+    for (var frame = 0;
+        frame < 8 && acceptFinder.hitTestable().evaluate().isEmpty;
+        frame++) {
+      await tester.pump();
+    }
     final acceptButton = tester.widget<ElevatedButton>(
-      find.byKey(const ValueKey('accept-human-rejoining')),
+      acceptFinder,
     );
     expect(acceptButton.onPressed, isNotNull);
+    expect(acceptFinder.hitTestable(), findsOneWidget);
 
     final completedRoundNumber = game.matchNumber;
-    await tester.tap(find.byKey(const ValueKey('accept-human-rejoining')));
+    await tester.tap(acceptFinder);
     await tester.pump();
 
     expect(game.players.first.rejoiningCount, 2);

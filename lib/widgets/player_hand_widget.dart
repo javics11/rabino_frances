@@ -18,6 +18,7 @@ class PlayerHandWidget extends StatefulWidget {
   final ValueChanged<Offset>? onCardDragUpdated;
   final VoidCallback? onCardDragEnded;
   final bool showFront;
+  final Set<int> hiddenCardIds;
   final CardGeometry geometry;
   final bool compactVertical;
   final double? availableWidth;
@@ -33,6 +34,7 @@ class PlayerHandWidget extends StatefulWidget {
     this.onCardDragUpdated,
     this.onCardDragEnded,
     this.showFront = true,
+    this.hiddenCardIds = const {},
     this.geometry = CardGeometry.desktop,
     this.compactVertical = false,
     this.availableWidth,
@@ -386,18 +388,24 @@ class _PlayerHandWidgetState extends State<PlayerHandWidget> {
                         : Material(
                       color: Colors.transparent,
                       elevation: isBeingDragged ? 12 : 0,
-                      child: widget.showFront
-                          ? CardWidget(
-                              key: _cardRenderKey(widget.hand[index].id),
-                              card: widget.hand[index],
-                              geometry: widget.geometry,
-                              selected: widget.selectedIndexes.contains(index),
-                            )
-                          : CardBackWidget(
-                              key: _cardRenderKey(widget.hand[index].id),
-                              geometry: widget.geometry,
-                              deck: widget.hand[index].deck,
-                            ),
+                      child: Opacity(
+                        opacity: widget.hiddenCardIds
+                                .contains(widget.hand[index].id)
+                            ? 0
+                            : 1,
+                        child: widget.showFront
+                            ? CardWidget(
+                                key: _cardRenderKey(widget.hand[index].id),
+                                card: widget.hand[index],
+                                geometry: widget.geometry,
+                                selected: widget.selectedIndexes.contains(index),
+                              )
+                            : CardBackWidget(
+                                key: _cardRenderKey(widget.hand[index].id),
+                                geometry: widget.geometry,
+                                deck: widget.hand[index].deck,
+                              ),
+                      ),
                           ),
                   ),
                 ),

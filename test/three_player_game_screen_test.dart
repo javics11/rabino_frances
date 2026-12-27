@@ -677,7 +677,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('toggle-opponent-cards-menu-item')));
     await tester.pumpAndSettle();
-    for (var frame = 0; frame < 12 && game.turnId == originalTurnId; frame++) {
+    // The normal turn now includes sequential draw and discard animations
+    // after the existing one-second AI scheduling delay.
+    for (var frame = 0; frame < 30 && game.turnId == originalTurnId; frame++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
 
