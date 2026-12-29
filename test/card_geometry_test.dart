@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -140,5 +142,64 @@ void main() {
     );
 
     expect(geometry.cardWidth, CardGeometry.minCardWidth);
+  });
+
+  test('face, outer and quarter-turn bounds share one geometry', () {
+    final geometry = CardGeometry.fromWidth(80);
+
+    expect(geometry.faceSize, const Size(80, 120));
+    expect(geometry.outerSize, const Size(88, 120));
+    expect(geometry.cardMargin, 4);
+
+    for (final quarterTurns in [0, 1, 2, 3]) {
+      final expected = quarterTurns.isOdd
+          ? const Size(120, 88)
+          : const Size(88, 120);
+      expect(geometry.transformedOuterSize(quarterTurns), expected);
+      final outerRect = Rect.fromCenter(
+        center: Offset.zero,
+        width: expected.width,
+        height: expected.height,
+      );
+      expect(
+        CardGeometry.faceWidthFromOuterRect(
+          outerRect,
+          quarterTurns: quarterTurns,
+        ),
+        80,
+      );
+    }
+  });
+
+  test('face slots and rendered outer bounds convert separately', () {
+    expect(
+      CardGeometry.faceWidthFromFaceRect(const Rect.fromLTWH(10, 20, 80, 120)),
+      80,
+    );
+    expect(
+      CardGeometry.faceWidthFromOuterRect(const Rect.fromLTWH(6, 20, 88, 120)),
+      80,
+    );
+    expect(
+      CardGeometry.faceWidthFromOuterRect(
+        const Rect.fromLTWH(0, 0, 120, 88),
+        quarterTurns: 1,
+      ),
+      80,
+    );
+  });
+
+  test('animated outer bounds match all four quarter-turn rotations', () {
+    final geometry = CardGeometry.fromWidth(80);
+    final angles = [0.0, math.pi / 2, math.pi, 3 * math.pi / 2];
+
+    for (var turn = 0; turn < angles.length; turn++) {
+      final expected = turn.isOdd
+          ? const Size(120, 88)
+          : const Size(88, 120);
+      final actual = geometry.rotatedOuterBounds(angles[turn]);
+      expect(actual.width, closeTo(expected.width, .0001), reason: 'turn $turn');
+      expect(actual.height, closeTo(expected.height, .0001), reason: 'turn $turn');
+    }
   });
 }

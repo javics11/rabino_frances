@@ -10,6 +10,7 @@ class CardWidget extends StatelessWidget {
   final bool selected;
   final CardGeometry geometry;
   final CardCornerLayout cornerLayout;
+  final Duration geometryAnimationDuration;
 
   const CardWidget({
     super.key,
@@ -17,6 +18,7 @@ class CardWidget extends StatelessWidget {
     required this.selected,
     this.geometry = CardGeometry.desktop,
     this.cornerLayout = CardCornerLayout.vertical,
+    this.geometryAnimationDuration = const Duration(milliseconds: 150),
   });
 
   @override
@@ -26,7 +28,7 @@ class CardWidget extends StatelessWidget {
     final centralRankSize = 24 * centralScale;
     final centralJokerSize = 36 * centralScale;
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
+      duration: geometryAnimationDuration,
       width: geometry.cardWidth,
       height: geometry.cardHeight,
       margin: EdgeInsets.symmetric(horizontal: geometry.cardMargin),
@@ -63,6 +65,7 @@ class CardWidget extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: FontWeight.bold,
+                        letterSpacing: 0,
                       ),
                     )
                   : cornerLayout == CardCornerLayout.horizontal
@@ -77,13 +80,17 @@ class CardWidget extends StatelessWidget {
                               style: const TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
+                                letterSpacing: 0,
                               ),
                             ),
                             const SizedBox(width: 2),
                             Text(
                               card.displaySuit,
                               key: const ValueKey('card-corner-suit'),
-                              style: const TextStyle(fontSize: 10),
+                              style: const TextStyle(
+                                fontSize: 10,
+                                letterSpacing: 0,
+                              ),
                             ),
                           ],
                         )
@@ -98,13 +105,17 @@ class CardWidget extends StatelessWidget {
                           style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
+                            letterSpacing: 0,
                           ),
                         ),
                         const SizedBox(height: 0),
                         Text(
                           card.displaySuit,
                           key: const ValueKey('card-corner-suit'),
-                          style: const TextStyle(fontSize: 10),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            letterSpacing: 0,
+                          ),
                         ),
                       ],
                     ),
@@ -113,9 +124,18 @@ class CardWidget extends StatelessWidget {
             ),
           ),
           Center(
-            child: card.isJoker
-                ? Text('🃏', style: TextStyle(fontSize: centralJokerSize))
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: card.isJoker
+                ? Text(
+                    '🃏',
+                    style: TextStyle(
+                      fontSize: centralJokerSize,
+                      letterSpacing: 0,
+                    ),
+                  )
                 : Column(
+                    mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Text(
@@ -123,15 +143,20 @@ class CardWidget extends StatelessWidget {
                         style: TextStyle(
                           fontSize: centralRankSize,
                           fontWeight: FontWeight.bold,
+                          letterSpacing: 0,
                         ),
                       ),
                       SizedBox(height: 8 * centralScale),
                       Text(
                         card.displaySuit,
-                        style: TextStyle(fontSize: centralRankSize),
+                        style: TextStyle(
+                          fontSize: centralRankSize,
+                          letterSpacing: 0,
+                        ),
                       ),
                     ],
                   ),
+            ),
           ),
           Positioned(
             left: 5,

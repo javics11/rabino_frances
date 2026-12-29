@@ -103,4 +103,45 @@ void main() {
         second.items.map((item) => item.rowIndex));
     expect(first.items.map((item) => item.x), second.items.map((item) => item.x));
   });
+
+  test('four melds keep existing spacing and five use a compact two-row fit', () {
+    final four = calculateHorizontalMeldLayout(
+      melds: List.generate(4, (_) => run(3)),
+      availableWidth: 700,
+      availableHeight: 300,
+    );
+    final five = calculateHorizontalMeldLayout(
+      melds: List.generate(5, (_) => run(3)),
+      availableWidth: 600,
+      availableHeight: 250,
+    );
+
+    expect(four.meldSpacing, horizontalWholeMeldSpacing);
+    expect(five.meldSpacing, compactHorizontalWholeMeldSpacing);
+    expect(five.items, hasLength(5));
+    expect(five.rowCount, 2);
+    expect(five.rowWidths.every((width) => width <= 600), isTrue);
+    expect(five.geometry.cardWidth, greaterThanOrEqualTo(CardGeometry.minCardWidth));
+  });
+
+  test('side-facing horizontal layouts reserve the rotated meld bounds', () {
+    final layout = calculateHorizontalMeldLayout(
+      melds: List.generate(5, (_) => run(3)),
+      availableWidth: 600,
+      availableHeight: 250,
+      rotationQuarterTurns: 1,
+    );
+
+    expect(layout.items, hasLength(5));
+    expect(layout.rowWidths.every((width) => width <= 600), isTrue);
+    expect(
+      layout.rowHeights.fold(0.0, (total, height) => total + height) +
+          (layout.rowCount > 1 ? (layout.rowCount - 1) * horizontalMeldRowGap : 0),
+      lessThanOrEqualTo(250),
+    );
+    for (final item in layout.items) {
+      expect(item.width, closeTo(layout.geometry.cardHeight, .001));
+      expect(item.height, greaterThan(layout.geometry.cardHeight));
+    }
+  });
 }

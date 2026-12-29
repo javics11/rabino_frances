@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rabino_frances/services/drag_drop_service.dart';
+import 'package:rabino_frances/widgets/meld_orientation.dart';
 
 void main() {
   test('maps horizontal row-local positions to logical insertion indexes', () {
@@ -158,6 +161,76 @@ void main() {
       find(Offset(left.left - 2, left.center.dy)).type,
       DropTargetType.existingMeld,
     );
+  });
+
+  testWidgets('side-seat card insertion follows its rotated meld axis', (
+    tester,
+  ) async {
+    final areaKey = GlobalKey();
+    final meldKey = GlobalKey();
+    final cardKey = GlobalKey();
+
+    for (final turns in [1, 3]) {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            key: areaKey,
+            width: 160,
+            height: 120,
+            child: Center(
+              child: SizedBox(
+                width: 120,
+                height: 80,
+                child: OverflowBox(
+                  minWidth: 80,
+                  maxWidth: 80,
+                  minHeight: 120,
+                  maxHeight: 120,
+                  child: Transform.rotate(
+                    angle: turns * math.pi / 2,
+                    child: SizedBox(
+                      key: meldKey,
+                      width: 80,
+                      height: 120,
+                      child: SizedBox(key: cardKey, width: 80, height: 120),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+
+      final cardRect = DragDropService.getGlobalRect(cardKey)!;
+      DropResult find(Offset position, {bool reverseOrder = false}) =>
+        DragDropService.findDropTarget(
+          position: position,
+          discardPileKey: GlobalKey(),
+          meldAreaKey: areaKey,
+          meldKeys: [meldKey],
+          meldCardKeys: [[cardKey]],
+          rotationQuarterTurns: turns,
+          orientation: MeldOrientation.horizontal,
+          reverseOrder: reverseOrder,
+        );
+
+      expect(
+        find(Offset(cardRect.center.dx, cardRect.top + 1)).insertionIndex,
+        turns == 1 ? 0 : 1,
+      );
+      expect(
+        find(Offset(cardRect.center.dx, cardRect.bottom - 1)).insertionIndex,
+        turns == 1 ? 1 : 0,
+      );
+      expect(
+        find(
+          Offset(cardRect.center.dx, cardRect.top + 1),
+          reverseOrder: true,
+        ).insertionIndex,
+        turns == 1 ? 1 : 0,
+      );
+    }
   });
 
   testWidgets('supports a long left meld and short right meld', (tester) async {

@@ -1,15 +1,66 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
+import '../models/card.dart';
 import '../models/meld.dart';
+import '../models/spanish_suit.dart';
+import '../presentation/player_seat.dart';
 import 'meld_widget.dart';
 import 'meld_orientation.dart';
 import 'card_geometry.dart';
 import 'meld_display_projection.dart';
 import 'horizontal_meld_layout.dart';
+import 'side_meld_stack_layout.dart';
 
 class MeldAreaWidget extends StatelessWidget {
   static const double topInset = 2.5;
   static const double borderWidth = 2;
+  static final Meld _standardInitialSizeMeld = Meld(cards: const [
+    CardModel(id: -101, rank: 7, suit: SpanishSuit.oros),
+    CardModel(id: -102, rank: 7, suit: SpanishSuit.copas),
+    CardModel(id: -103, rank: 7, suit: SpanishSuit.bastos),
+  ]);
+
+  /// Fits one standard three-card meld using the same local fitting path as
+  /// an unrotated human meld area. This reference is independent of the
+  /// currently played melds and is used as the shared maximum for every seat.
+  static CardGeometry fitSingleStandardMeldGeometry({
+    required MeldOrientation orientation,
+    required double availableWidth,
+    required double availableHeight,
+    required double maxCardWidth,
+  }) {
+    final contentWidth = (availableWidth - 2 * borderWidth)
+        .clamp(0, double.infinity)
+        .toDouble();
+    final contentHeight =
+        (availableHeight - topInset - topInset - borderWidth)
+            .clamp(0, double.infinity)
+            .toDouble();
+    final standardMelds = [_standardInitialSizeMeld];
+
+    if (orientation == MeldOrientation.vertical) {
+      return fitVerticalMeldAreaGeometry(
+        melds: standardMelds,
+        availableWidth: contentWidth,
+        availableHeight: contentHeight,
+        maxCardWidth: maxCardWidth,
+        meldSpacing: meldSpacingForCount(standardMelds.length),
+        reverseRun: false,
+      );
+    }
+
+    return calculateHorizontalMeldLayout(
+      melds: standardMelds,
+      availableWidth: contentWidth,
+      availableHeight: contentHeight,
+      maxCardWidth: maxCardWidth,
+      reverseRun: false,
+      rotationQuarterTurns: 0,
+    ).geometry;
+  }
+
   final List<Meld> melds;
   final String emptyText;
   final Color borderColor;
@@ -32,6 +83,10 @@ class MeldAreaWidget extends StatelessWidget {
   final double? maxCardWidth;
   final bool clipContent;
   final bool lockCardWidth;
+  final int rotationQuarterTurns;
+  final bool stackMeldsVertically;
+  final double reservedTopSpace;
+  final double reservedBottomSpace;
 
   const MeldAreaWidget({
     super.key,
@@ -55,6 +110,10 @@ class MeldAreaWidget extends StatelessWidget {
     this.maxCardWidth,
     this.clipContent = false,
     this.lockCardWidth = false,
+    this.rotationQuarterTurns = 0,
+    this.stackMeldsVertically = false,
+    this.reservedTopSpace = 0,
+    this.reservedBottomSpace = 0,
   });
 
   @override
@@ -68,24 +127,68 @@ class MeldAreaWidget extends StatelessWidget {
         (longestMeld == 0
             ? geometry.cardHeight
             : geometry.verticalMeldHeight(longestMeld));
+    final contentTopInset = topInset + reservedTopSpace;
+    final contentBottomInset = topInset + borderWidth + reservedBottomSpace;
     final contentAvailableHeight =
-        (areaHeight - topInset * 2 - borderWidth)
+        (areaHeight - contentTopInset - contentBottomInset)
         .clamp(0, double.infinity)
         .toDouble();
-    final tableGeometry = orientation == MeldOrientation.vertical && !lockCardWidth
-        ? CardGeometry.forMeldArea(
-            availableWidth: availableWidth ?? double.infinity,
-            availableHeight: contentAvailableHeight,
-            longestMeld: longestMeld,
-            maxCardWidth: maxCardWidth,
-            allowBelowMinimum: maxCardWidth != null &&
-                (maxCardWidth ?? CardGeometry.minCardWidth) <
-                    CardGeometry.minCardWidth,
+    // Keep the side stack's alignment viewport symmetric around the full area.
+    final fullContentAvailableHeight =
+        (areaHeight - 2 * topInset)
+            .clamp(0, double.infinity)
+            .toDouble();
+    final widthLimit = availableWidth ?? double.infinity;
+    final rotatedAvailableExtent =
+        !widthLimit.isFinite
+            ? contentAvailableHeight
+            : ((widthLimit - 2 * borderWidth)
+                .clamp(0, double.infinity)
+                .toDouble());
+    final tableFitHeight = orientation == MeldOrientation.vertical &&
+            rotationQuarterTurns.isOdd &&
+            rotatedAvailableExtent < contentAvailableHeight
+        ? rotatedAvailableExtent
+        : contentAvailableHeight;
+    final verticalSpacing = meldSpacingForCount(melds.length);
+    final seat = _seatForTurns(rotationQuarterTurns);
+    final reverseRun = orientation.reversesForSeat(seat);
+    final isSideMeldStack = stackMeldsVertically &&
+        rotationQuarterTurns.isOdd &&
+        melds.isNotEmpty &&
+        widthLimit.isFinite;
+    final tableGeometry = orientation == MeldOrientation.vertical &&
+            !lockCardWidth &&
+            !isSideMeldStack
+        ? fitVerticalMeldAreaGeometry(
+            melds: melds,
+            availableWidth: widthLimit.isFinite
+                ? (widthLimit - 2 * borderWidth)
+                    .clamp(0, double.infinity)
+                    .toDouble()
+                : double.infinity,
+            availableHeight: tableFitHeight,
+            maxCardWidth: maxCardWidth ?? geometry.cardWidth,
+            meldSpacing: verticalSpacing,
+            reverseRun: reverseRun,
           )
         : geometry;
     final verticalCardFaceWidth =
         tableGeometry.cardWidth - 2 * tableGeometry.cardMargin;
+    final sideMeldLayout = isSideMeldStack
+        ? calculateSideMeldStackLayout(
+            melds: melds,
+            orientation: orientation,
+            availableWidth: (widthLimit - 2 * borderWidth)
+                .clamp(0, double.infinity)
+                .toDouble(),
+            availableHeight: fullContentAvailableHeight,
+            maxCardWidth: maxCardWidth ?? geometry.cardWidth,
+            reverseRun: reverseRun,
+          )
+        : null;
     final horizontalLayout = orientation == MeldOrientation.horizontal &&
+            sideMeldLayout == null &&
             melds.isNotEmpty &&
             (availableWidth ?? double.infinity).isFinite
         ? calculateHorizontalMeldLayout(
@@ -94,7 +197,9 @@ class MeldAreaWidget extends StatelessWidget {
                 .clamp(0, double.infinity)
                 .toDouble(),
             availableHeight: contentAvailableHeight,
-            maxCardWidth: maxCardWidth ?? CardGeometry.maxCardWidth,
+            maxCardWidth: maxCardWidth ?? geometry.cardWidth,
+            reverseRun: reverseRun,
+            rotationQuarterTurns: rotationQuarterTurns,
           )
         : null;
     final contentHeight = orientation == MeldOrientation.vertical && melds.isNotEmpty
@@ -136,18 +241,47 @@ class MeldAreaWidget extends StatelessWidget {
                   ),
                 ),
               )
+            else if (sideMeldLayout != null)
+              Padding(
+                padding: EdgeInsets.only(
+                  left: borderWidth,
+                  right: borderWidth,
+                  top: topInset,
+                  bottom: topInset,
+                ),
+                child: _buildSideMeldStack(
+                  layout: sideMeldLayout,
+                  availableWidth: (widthLimit - 2 * borderWidth)
+                      .clamp(0, double.infinity)
+                      .toDouble(),
+                  availableHeight: fullContentAvailableHeight,
+                ),
+              )
             else if (horizontalLayout != null)
-              _buildHorizontalLayout(
-                layout: horizontalLayout,
-                contentWidth: ((availableWidth ?? 0) - 2 * borderWidth)
-                    .clamp(0, double.infinity)
-                    .toDouble(),
+              Padding(
+                padding: EdgeInsets.only(
+                  left: borderWidth,
+                  right: borderWidth,
+                  top: contentTopInset,
+                  bottom: contentBottomInset,
+                ),
+                child: _buildHorizontalLayout(
+                  layout: horizontalLayout,
+                  contentWidth: ((availableWidth ?? 0) - 2 * borderWidth)
+                      .clamp(0, double.infinity)
+                      .toDouble(),
+                ),
               )
             else
-              Align(
-                alignment: Alignment.topCenter,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: topInset),
+              Padding(
+                padding: EdgeInsets.only(
+                  left: borderWidth,
+                  right: borderWidth,
+                  top: contentTopInset,
+                  bottom: contentBottomInset,
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: IntrinsicWidth(
@@ -161,23 +295,44 @@ class MeldAreaWidget extends StatelessWidget {
                           if (index < melds.length)
                             Builder(
                               builder: (context) {
-                                final projection = orientation ==
-                                        MeldOrientation.vertical
-                                    ? projectMeldForDisplay(
-                                        meld: melds[index],
-                                        compressionEnabled: true,
-                                        availableExtent: contentAvailableHeight,
-                                        cardExtent: tableGeometry.cardHeight,
-                                        exposedExtent:
-                                            tableGeometry.verticalExposedHeight,
-                                      )
-                                    : null;
-                                return Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
-                              child: AnimatedContainer(
+                                final projection = projectMeldForDisplay(
+                                  meld: melds[index],
+                                  compressionEnabled:
+                                      orientation == MeldOrientation.vertical,
+                                  availableExtent:
+                                      orientation == MeldOrientation.vertical
+                                          ? tableFitHeight
+                                          : double.infinity,
+                                  cardExtent: tableGeometry.cardHeight,
+                                  exposedExtent:
+                                      orientation == MeldOrientation.vertical
+                                          ? tableGeometry.verticalExposedHeight
+                                          : tableGeometry.horizontalMeldStep,
+                                  reverseRun: reverseRun,
+                                );
+                              final meldWidth =
+                                  orientation == MeldOrientation.vertical
+                                      ? tableGeometry.verticalMeldWidth
+                                      : tableGeometry.cardFootprintWidth +
+                                          (projection.displayItemCount - 1) *
+                                              tableGeometry.horizontalMeldStep;
+                              final meldHeight =
+                                  orientation == MeldOrientation.vertical
+                                      ? projection.height
+                                      : tableGeometry.cardHeight;
+                              return Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal:
+                                      meldSpacingForCount(melds.length) / 2,
+                                ),
+                                child: AnimatedContainer(
                                 duration: const Duration(milliseconds: 150),
                                 color: Colors.transparent,
-                                child: Stack(
+                                child: _rotateMeldPresentation(
+                                  rotationQuarterTurns,
+                                  meldWidth,
+                                  meldHeight,
+                                  Stack(
                                   clipBehavior: Clip.none,
                                   children: [
                                     Positioned(
@@ -192,7 +347,7 @@ class MeldAreaWidget extends StatelessWidget {
                                           ? verticalCardFaceWidth
                                           : null,
                                       height: orientation == MeldOrientation.vertical
-                                          ? projection?.height
+                                          ? projection.height
                                           : null,
                                       right: orientation == MeldOrientation.horizontal
                                           ? 0
@@ -239,7 +394,7 @@ class MeldAreaWidget extends StatelessWidget {
                                           ? verticalCardFaceWidth
                                           : null,
                                       height: orientation == MeldOrientation.vertical
-                                          ? projection?.height
+                                          ? projection.height
                                           : null,
                                       right: orientation == MeldOrientation.horizontal
                                           ? 0
@@ -303,9 +458,10 @@ class MeldAreaWidget extends StatelessWidget {
                                         ),
                                       ),
                                   ],
+                                  ),
                                 ),
-                              ),
-                                );
+                                ),
+                              );
                               },
                             ),
                         ],
@@ -321,13 +477,93 @@ class MeldAreaWidget extends StatelessWidget {
     );
   }
 
+  Widget _buildSideMeldStack({
+    required SideMeldStackLayout layout,
+    required double availableWidth,
+    required double availableHeight,
+  }) {
+    final geometry = layout.geometry;
+    return SizedBox(
+      width: availableWidth,
+      height: availableHeight,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          for (final item in layout.items)
+            Positioned(
+              left: (availableWidth - item.width) / 2,
+              top: layout.stackTop + item.top,
+              width: item.width,
+              height: item.height,
+              child: _rotateMeldPresentation(
+                rotationQuarterTurns,
+                item.baseWidth,
+                item.baseHeight,
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Positioned.fill(
+                      key: ValueKey('meld-hover-highlight-${item.meldIndex}'),
+                      child: IgnorePointer(
+                        child: ColoredBox(
+                          color: hoveredMeldIndex == item.meldIndex
+                              ? Colors.lightGreenAccent.withValues(alpha: 0.45)
+                              : Colors.transparent,
+                        ),
+                      ),
+                    ),
+                    MeldWidget(
+                      meldKey: meldKeys != null
+                          ? meldKeys![item.meldIndex]
+                          : null,
+                      meld: melds[item.meldIndex],
+                      orientation: orientation,
+                      geometry: geometry,
+                      projection: item.projection,
+                      cardKeys: meldCardKeys != null
+                          ? meldCardKeys![item.meldIndex]
+                          : null,
+                      hiddenCardIds: hiddenCardIds,
+                      onTap: onMeldTapped == null
+                          ? null
+                          : (position) =>
+                              onMeldTapped!(item.meldIndex, position),
+                    ),
+                    Positioned.fill(
+                      key: ValueKey('meld-hover-border-${item.meldIndex}'),
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: hoveredMeldIndex == item.meldIndex
+                                  ? Colors.green.shade900
+                                  : Colors.transparent,
+                              width: 3,
+                            ),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHorizontalLayout({
     required HorizontalMeldLayout layout,
     required double contentWidth,
   }) {
     final geometry = layout.geometry;
-    final contentHeight = layout.rowCount * geometry.cardHeight +
-        (layout.rowCount > 1 ? horizontalMeldRowGap : 0);
+    final contentHeight = layout.rowHeights.fold(
+          0.0,
+          (total, height) => total + height,
+        ) +
+        (layout.rowCount > 1 ? (layout.rowCount - 1) * horizontalMeldRowGap : 0);
     final showInsertionIndicator = newMeldInsertionIndex != null &&
         newMeldInsertionRow != null &&
         newMeldInsertionRow! < layout.rows.length;
@@ -362,10 +598,16 @@ class MeldAreaWidget extends StatelessWidget {
                         .clamp(0, double.infinity)
                         .toDouble() +
                     item.x,
-                top: item.rowIndex * (geometry.cardHeight + horizontalMeldRowGap),
+                top: layout.rowTop(item.rowIndex),
                 width: item.width,
-                height: geometry.cardHeight,
-                child: Stack(
+                height: item.height,
+                child: _rotateMeldPresentation(
+                  rotationQuarterTurns,
+                  geometry.cardFootprintWidth +
+                      (item.projection.displayItemCount - 1) *
+                          geometry.horizontalMeldStep,
+                  geometry.cardHeight,
+                  Stack(
                   clipBehavior: Clip.none,
                   children: [
                     Positioned.fill(
@@ -426,13 +668,13 @@ class MeldAreaWidget extends StatelessWidget {
                         ),
                       ),
                   ],
+                  ),
                 ),
               ),
             if (insertionX != null)
               Positioned(
                 left: insertionX,
-                top: newMeldInsertionRow! *
-                    (geometry.cardHeight + horizontalMeldRowGap),
+                top: layout.rowTop(newMeldInsertionRow!),
                 child: const _MeldInsertionIndicator(),
               ),
           ],
@@ -440,6 +682,109 @@ class MeldAreaWidget extends StatelessWidget {
       ),
     );
   }
+}
+
+PlayerSeat _seatForTurns(int turns) => switch (turns % 4) {
+      0 => PlayerSeat.bottom,
+      1 => PlayerSeat.left,
+      2 => PlayerSeat.top,
+      _ => PlayerSeat.right,
+    };
+
+CardGeometry fitVerticalMeldAreaGeometry({
+  required List<Meld> melds,
+  required double availableWidth,
+  required double availableHeight,
+  required double maxCardWidth,
+  required double meldSpacing,
+  required bool reverseRun,
+}) {
+  var selectedWidth = maxCardWidth
+      .clamp(1.0, CardGeometry.maxCardWidth)
+      .toDouble();
+  if (melds.isEmpty) {
+    return CardGeometry.fromWidth(
+      selectedWidth,
+      allowBelowMinimum: selectedWidth < CardGeometry.minCardWidth,
+    );
+  }
+
+  bool fits(double cardWidth) {
+    final geometry = CardGeometry.fromWidth(
+      cardWidth,
+      allowBelowMinimum: cardWidth < CardGeometry.minCardWidth,
+    );
+    // The non-side vertical layout wraps every meld in symmetric half-spacing
+    // padding. That adds one full spacing unit per meld, including the two
+    // outer edges of the row.
+    final totalWidth = melds.length * (geometry.verticalMeldWidth + meldSpacing);
+    if (totalWidth > availableWidth) return false;
+    for (final meld in melds) {
+      final projection = projectMeldForDisplay(
+        meld: meld,
+        compressionEnabled: true,
+        availableExtent: availableHeight,
+        cardExtent: geometry.cardHeight,
+        exposedExtent: geometry.verticalExposedHeight,
+        reverseRun: reverseRun,
+      );
+      if (projection.height > availableHeight) return false;
+    }
+    return true;
+  }
+
+  if (!fits(selectedWidth) && fits(1)) {
+    var low = 1.0;
+    var high = selectedWidth;
+    for (var iteration = 0; iteration < 32; iteration++) {
+      final middle = (low + high) / 2;
+      if (fits(middle)) {
+        low = middle;
+      } else {
+        high = middle;
+      }
+    }
+    selectedWidth = low;
+  } else if (!fits(selectedWidth)) {
+    selectedWidth = 1;
+  }
+
+  return CardGeometry.fromWidth(
+    selectedWidth,
+    allowBelowMinimum: selectedWidth < CardGeometry.minCardWidth,
+  );
+}
+
+Widget _rotateMeldPresentation(
+  int quarterTurns,
+  double baseWidth,
+  double baseHeight,
+  Widget child,
+) {
+  final turns = quarterTurns % 4;
+  final swapsDimensions = turns.isOdd;
+  if (turns == 0) {
+    return SizedBox(width: baseWidth, height: baseHeight, child: child);
+  }
+  return SizedBox(
+    width: swapsDimensions ? baseHeight : baseWidth,
+    height: swapsDimensions ? baseWidth : baseHeight,
+    child: OverflowBox(
+      minWidth: baseWidth,
+      maxWidth: baseWidth,
+      minHeight: baseHeight,
+      maxHeight: baseHeight,
+      child: Transform.rotate(
+        angle: turns * math.pi / 2,
+        alignment: Alignment.center,
+        child: SizedBox(
+          width: baseWidth,
+          height: baseHeight,
+          child: child,
+        ),
+      ),
+    ),
+  );
 }
 
 class _MeldInsertionIndicator extends StatelessWidget {

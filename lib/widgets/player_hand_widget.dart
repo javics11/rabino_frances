@@ -22,6 +22,7 @@ class PlayerHandWidget extends StatefulWidget {
   final CardGeometry geometry;
   final bool compactVertical;
   final double? availableWidth;
+  final Map<int, GlobalKey>? cardKeys;
 
   const PlayerHandWidget({
     super.key,
@@ -38,6 +39,7 @@ class PlayerHandWidget extends StatefulWidget {
     this.geometry = CardGeometry.desktop,
     this.compactVertical = false,
     this.availableWidth,
+    this.cardKeys,
   });
 
   @override
@@ -62,13 +64,13 @@ class _PlayerHandWidgetState extends State<PlayerHandWidget> {
   final Map<int, GlobalKey> _cardRenderKeys = {};
 
   GlobalKey _cardRenderKey(int cardId) {
-    return _cardRenderKeys.putIfAbsent(cardId, GlobalKey.new);
+    return widget.cardKeys?.putIfAbsent(cardId, GlobalKey.new) ??
+        _cardRenderKeys.putIfAbsent(cardId, GlobalKey.new);
   }
 
   void _showDragOverlay() {
     final firstIndex = draggingIndexes.first;
-    final cardContext = _cardRenderKeys[widget.hand[firstIndex].id]
-        ?.currentContext;
+    final cardContext = _cardRenderKey(widget.hand[firstIndex].id).currentContext;
     final cardRenderObject = cardContext?.findRenderObject();
     if (cardRenderObject is! RenderBox || !cardRenderObject.hasSize) return;
 
@@ -393,18 +395,23 @@ class _PlayerHandWidgetState extends State<PlayerHandWidget> {
                                 .contains(widget.hand[index].id)
                             ? 0
                             : 1,
-                        child: widget.showFront
-                            ? CardWidget(
-                                key: _cardRenderKey(widget.hand[index].id),
-                                card: widget.hand[index],
-                                geometry: widget.geometry,
-                                selected: widget.selectedIndexes.contains(index),
-                              )
-                            : CardBackWidget(
-                                key: _cardRenderKey(widget.hand[index].id),
-                                geometry: widget.geometry,
-                                deck: widget.hand[index].deck,
-                              ),
+                        child: KeyedSubtree(
+                          key: ValueKey(
+                            'player-hand-card-${widget.hand[index].id}',
+                          ),
+                          child: widget.showFront
+                              ? CardWidget(
+                                  key: _cardRenderKey(widget.hand[index].id),
+                                  card: widget.hand[index],
+                                  geometry: widget.geometry,
+                                  selected: widget.selectedIndexes.contains(index),
+                                )
+                              : CardBackWidget(
+                                  key: _cardRenderKey(widget.hand[index].id),
+                                  geometry: widget.geometry,
+                                  deck: widget.hand[index].deck,
+                                ),
+                        ),
                       ),
                           ),
                   ),

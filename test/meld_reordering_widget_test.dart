@@ -77,7 +77,7 @@ void main() {
     );
 
     final rect = tester.getRect(find.byKey(meldKey));
-    expect(rect.width, 80 + 2 * 60);
+    expect(rect.width, 88 + 2 * 60);
   });
 
   testWidgets('hand-to-meld insertion still inserts the dragged card', (
@@ -165,6 +165,9 @@ void main() {
           key: GlobalKey(),
           hand: game.currentPlayer.hand,
           selectedIndexes: const {},
+          cardKeys: {
+            for (final card in hand) card.id: GlobalKey(),
+          },
         ),
       ),
     );

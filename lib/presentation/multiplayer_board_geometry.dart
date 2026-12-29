@@ -52,40 +52,56 @@ class MultiplayerBoardGeometry {
 
     final calculatedHumanHandHeight =
         (size.height * .14).clamp(76.0, 96.0).toDouble();
-    final actualHumanHandHeight = humanHandHeight == null
+    final requestedHumanHandHeight = humanHandHeight == null ||
+            humanHandHeight <= calculatedHumanHandHeight
         ? calculatedHumanHandHeight
-        : humanHandHeight > calculatedHumanHandHeight
-            ? humanHandHeight
-            : calculatedHumanHandHeight;
-    final actualControlsWidth = humanControlsWidth ?? 40.0;
+        : humanHandHeight;
+    final actualHumanHandHeight =
+        requestedHumanHandHeight.clamp(0.0, size.height).toDouble();
+    final actualControlsWidth =
+        (humanControlsWidth ?? 40.0).clamp(0.0, size.width).toDouble();
+    final handControlsGap =
+        8.0.clamp(0.0, size.width - actualControlsWidth).toDouble();
+    final actualHumanHandWidth =
+        (size.width - actualControlsWidth - handControlsGap)
+            .clamp(0.0, size.width)
+            .toDouble();
     final humanHandRegion = Rect.fromLTWH(
       0,
       size.height - actualHumanHandHeight,
-      size.width - actualControlsWidth - 8,
+      actualHumanHandWidth,
       actualHumanHandHeight,
     );
     final humanControlsRegion = Rect.fromLTWH(
-      humanHandRegion.right + 8,
+      humanHandRegion.right + handControlsGap,
       humanHandRegion.top,
       actualControlsWidth,
       actualHumanHandHeight,
     );
-    final pilesWidth = playerCount == 3
+    final preferredPilesWidth = playerCount == 3
         ? (size.width * .25).clamp(76.0, 110.0).toDouble()
         : (size.width * .18).clamp(96.0, 140.0).toDouble();
+    final pilesWidth = preferredPilesWidth.clamp(0.0, size.width).toDouble();
     final maximumMeldBandHeight =
-        (humanControlsRegion.top - size.height * .08) / 2;
+        ((humanControlsRegion.top - size.height * .08) / 2)
+            .clamp(0.0, size.height)
+            .toDouble();
     final fourPlayerSideWidth = (size.width - pilesWidth) / 2;
     final equalAreaMeldBandHeight = fourPlayerSideWidth *
         humanControlsRegion.top /
         (size.width + 2 * fourPlayerSideWidth);
-    final meldBandHeight = playerCount == 4
-        ? (equalAreaMeldBandHeight * fourPlayerHorizontalMeldHeightBias)
-            .clamp(96.0, maximumMeldBandHeight)
-            .toDouble()
-        : (size.height * .24)
-            .clamp(120.0, maximumMeldBandHeight)
-            .toDouble();
+    final fourPlayerPreferredBandHeight =
+        equalAreaMeldBandHeight * fourPlayerHorizontalMeldHeightBias;
+    final preferredMeldBandHeight = playerCount == 4
+        ? (fourPlayerPreferredBandHeight < 96
+            ? 96.0
+            : fourPlayerPreferredBandHeight)
+        : (size.height * .24 < 120 ? 120.0 : size.height * .24);
+    // On short boards the physical maximum can be below the usual minimum.
+    // Use that maximum rather than passing invalid bounds to clamp().
+    final meldBandHeight = preferredMeldBandHeight
+        .clamp(0.0, maximumMeldBandHeight)
+        .toDouble();
     final topHeight = meldBandHeight;
     final topMeldRegion = Rect.fromLTWH(0, 0, size.width, topHeight);
     final humanMeldRegion = Rect.fromLTWH(
@@ -126,31 +142,43 @@ class MultiplayerBoardGeometry {
       );
     }
 
-    final statusHeight = (middleHeight * .28).clamp(24.0, 42.0).toDouble();
-    final statusWidth =
+    final preferredStatusHeight = (middleHeight * .28).clamp(24.0, 42.0).toDouble();
+    final maximumStatusHeight = middleHeight < 42 ? middleHeight : 42.0;
+    final statusHeight =
+        preferredStatusHeight.clamp(0.0, maximumStatusHeight).toDouble();
+    final preferredStatusWidth =
         (playerCount == 3 ? rightMeldRegion.width : rightMeldRegion.width - 8)
             .clamp(40.0, 116.0)
+            .toDouble();
+    final statusWidth = preferredStatusWidth
+        .clamp(0.0, rightMeldRegion.width)
         .toDouble();
+
+    Rect boundedStatusRect(Rect region, double requestedLeft, double requestedTop) {
+      final width = statusWidth.clamp(0.0, region.width).toDouble();
+      final height = statusHeight.clamp(0.0, region.height).toDouble();
+      final left = requestedLeft.clamp(region.left, region.right - width).toDouble();
+      final top = requestedTop.clamp(region.top, region.bottom - height).toDouble();
+      return Rect.fromLTWH(left, top, width, height);
+    }
+
     final statusRegions = <PlayerSeat, Rect>{
-      PlayerSeat.top: Rect.fromLTWH(
-        playerCount == 4 ? 6 : size.width - statusWidth - 6,
+      PlayerSeat.top: boundedStatusRect(
+        topMeldRegion,
+        playerCount == 4 ? topMeldRegion.left + 6 : size.width - statusWidth - 6,
         topMeldRegion.top + 6,
-        statusWidth,
-        statusHeight,
       ),
-      PlayerSeat.right: Rect.fromLTWH(
+      PlayerSeat.right: boundedStatusRect(
+        rightMeldRegion,
         rightMeldRegion.right - statusWidth - 4,
         rightMeldRegion.bottom - statusHeight - 6,
-        statusWidth,
-        statusHeight,
       ),
     };
     if (leftMeldRegion != null) {
-      statusRegions[PlayerSeat.left] = Rect.fromLTWH(
+      statusRegions[PlayerSeat.left] = boundedStatusRect(
+        leftMeldRegion,
         leftMeldRegion.left + 4,
         leftMeldRegion.bottom - statusHeight - 6,
-        statusWidth,
-        statusHeight,
       );
     }
 

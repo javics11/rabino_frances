@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/rendering.dart';
 
 /// Presentation-only dimensions shared by every card presentation.
@@ -22,6 +24,35 @@ class CardGeometry {
   double get cardHeight => cardWidth * cardAspectRatio;
   double get cardMargin => cardWidth / 20;
   double get cardFootprintWidth => cardWidth + cardMargin * 2;
+  double get horizontalMarginScale => cardFootprintWidth / cardWidth;
+  Size get faceSize => Size(cardWidth, cardHeight);
+  Size get outerSize => Size(cardFootprintWidth, cardHeight);
+
+  /// The axis-aligned bounds of the outer card after a quarter-turn rotation.
+  Size transformedOuterSize(int quarterTurns) =>
+      quarterTurns.isOdd ? Size(cardHeight, cardFootprintWidth) : outerSize;
+
+  Size rotatedOuterBounds(double radians) {
+    final cosine = math.cos(radians).abs();
+    final sine = math.sin(radians).abs();
+    return Size(
+      cosine * cardFootprintWidth + sine * cardHeight,
+      sine * cardFootprintWidth + cosine * cardHeight,
+    );
+  }
+
+  /// Recovers the card face width from a rendered outer-card rectangle.
+  ///
+  /// [rect] is the global axis-aligned bounds of CardWidget, including its
+  /// horizontal margins. For a side seat, the card is quarter-turned first.
+  static double faceWidthFromOuterRect(Rect rect, {int quarterTurns = 0}) {
+    final outerWidth = quarterTurns.isOdd ? rect.height : rect.width;
+    return outerWidth / (1 + 2 / 20);
+  }
+
+  /// Recovers face width from a slot that excludes CardWidget's margins.
+  static double faceWidthFromFaceRect(Rect rect, {int quarterTurns = 0}) =>
+      quarterTurns.isOdd ? rect.height : rect.width;
   double get horizontalMeldStep => cardWidth * .75;
   double get verticalExposedHeight => cardHeight * .20;
   double get verticalMeldWidth => cardFootprintWidth;

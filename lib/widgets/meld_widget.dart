@@ -35,28 +35,27 @@ class MeldWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cardCount = meld.cards.length;
     final isVertical = orientation == MeldOrientation.vertical;
     final displayProjection = projection ??
-        (isVertical
-            ? projectMeldForDisplay(
-              meld: meld,
-              compressionEnabled: true,
-              availableExtent: double.infinity,
-              cardExtent: geometry.cardHeight,
-              exposedExtent: geometry.verticalExposedHeight,
-            )
-            : null);
+        projectMeldForDisplay(
+          meld: meld,
+          compressionEnabled: isVertical,
+          availableExtent: double.infinity,
+          cardExtent: geometry.cardHeight,
+          exposedExtent: isVertical
+              ? geometry.verticalExposedHeight
+              : geometry.horizontalMeldStep,
+        );
     final totalWidth = isVertical
         ? geometry.verticalMeldWidth
-        : geometry.cardWidth +
-            ((displayProjection?.displayItemCount ?? cardCount) - 1) *
+        : geometry.cardFootprintWidth +
+            (displayProjection.displayItemCount - 1) *
                 geometry.horizontalMeldStep;
     final totalHeight = isVertical
-        ? displayProjection!.height
+        ? displayProjection.height
         : geometry.cardHeight;
 
-    return GestureDetector(
+    final meldFace = GestureDetector(
       key: meldKey,
       onTapDown: onTap == null
           ? null
@@ -67,30 +66,7 @@ class MeldWidget extends StatelessWidget {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            if (!isVertical && projection == null)
-              ...List.generate(cardCount, (index) {
-                return Positioned(
-                  key: ValueKey(meld.cards[index].id),
-                  left: index * geometry.horizontalMeldStep,
-                  top: 0,
-                  child: SizedBox(
-                    key: cardKeys != null ? cardKeys![index] : null,
-                    width: geometry.cardWidth,
-                    child: Opacity(
-                      opacity: hiddenCardIds.contains(meld.cards[index].id)
-                          ? 0
-                          : 1,
-                      child: CardWidget(
-                        card: meld.cards[index],
-                        selected: false,
-                        geometry: geometry,
-                        cornerLayout: CardCornerLayout.vertical,
-                      ),
-                    ),
-                  ),
-                );
-              })
-            else if (displayProjection case final MeldDisplayProjection projection) ...[
+            if (displayProjection case final MeldDisplayProjection projection) ...[
               if (!isVertical)
                 for (final entry in projection.items.indexed)
                   if (entry.$2 case MeldDisplayCard(:final cardIndex, :final card))
@@ -98,17 +74,14 @@ class MeldWidget extends StatelessWidget {
                       key: ValueKey(card.id),
                       left: entry.$1 * geometry.horizontalMeldStep,
                       top: 0,
-                      child: SizedBox(
-                        key: cardKeys != null ? cardKeys![cardIndex] : null,
-                        width: geometry.cardWidth,
-                        child: Opacity(
-                          opacity: hiddenCardIds.contains(card.id) ? 0 : 1,
-                          child: CardWidget(
-                            card: card,
-                            selected: false,
-                            geometry: geometry,
-                            cornerLayout: CardCornerLayout.vertical,
-                          ),
+                      child: Opacity(
+                        opacity: hiddenCardIds.contains(card.id) ? 0 : 1,
+                        child: CardWidget(
+                          key: cardKeys != null ? cardKeys![cardIndex] : null,
+                          card: card,
+                          selected: false,
+                          geometry: geometry,
+                          cornerLayout: CardCornerLayout.vertical,
                         ),
                       ),
                     )
@@ -118,28 +91,12 @@ class MeldWidget extends StatelessWidget {
                       ))
                     Positioned(
                       key: ValueKey('meld-hidden-span-$startIndex-$endIndex'),
-                      left: entry.$1 * geometry.horizontalMeldStep +
-                          geometry.cardMargin,
+                      left: entry.$1 * geometry.horizontalMeldStep,
                       top: 0,
-                      width: geometry.cardWidth - 2 * geometry.cardMargin,
-                      height: geometry.cardHeight,
-                      child: IgnorePointer(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            border: Border.all(color: Colors.black, width: 2),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Center(
-                            child: Text(
-                              '⋯',
-                              style: TextStyle(
-                                color: Colors.black,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ),
+                      child: _buildHiddenSpan(
+                        startIndex: startIndex,
+                        endIndex: endIndex,
+                        vertical: false,
                       ),
                     ),
               if (isVertical)
@@ -149,17 +106,14 @@ class MeldWidget extends StatelessWidget {
                     key: ValueKey(card.id),
                     left: 0,
                     top: entry.$1 * geometry.verticalExposedHeight,
-                    child: SizedBox(
-                      key: cardKeys != null ? cardKeys![cardIndex] : null,
-                      width: geometry.cardWidth,
-                      child: Opacity(
-                        opacity: hiddenCardIds.contains(card.id) ? 0 : 1,
-                        child: CardWidget(
-                          card: card,
-                          selected: false,
-                          geometry: geometry,
-                          cornerLayout: CardCornerLayout.horizontal,
-                        ),
+                    child: Opacity(
+                      opacity: hiddenCardIds.contains(card.id) ? 0 : 1,
+                      child: CardWidget(
+                        key: cardKeys != null ? cardKeys![cardIndex] : null,
+                        card: card,
+                        selected: false,
+                        geometry: geometry,
+                        cornerLayout: CardCornerLayout.horizontal,
                       ),
                     ),
                   )
@@ -169,32 +123,12 @@ class MeldWidget extends StatelessWidget {
                     ))
                   Positioned(
                     key: ValueKey('meld-hidden-span-$startIndex-$endIndex'),
-                    left: geometry.cardMargin,
+                    left: 0,
                     top: entry.$1 * geometry.verticalExposedHeight,
-                    width: geometry.cardWidth - 2 * geometry.cardMargin,
-                    height: geometry.cardHeight,
-                    child: IgnorePointer(
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          border: Border.all(color: Colors.black, width: 2),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Align(
-                          alignment: Alignment.topCenter,
-                          child: Padding(
-                            padding: EdgeInsets.zero,
-                            child: Text(
-                              '⋮',
-                              style: TextStyle(
-                                color: Colors.black,
-                                fontSize: geometry.verticalExposedHeight * .7,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
+                    child: _buildHiddenSpan(
+                      startIndex: startIndex,
+                      endIndex: endIndex,
+                      vertical: true,
                     ),
                   ),
             ],
@@ -202,5 +136,44 @@ class MeldWidget extends StatelessWidget {
         ),
       ),
     );
+    return meldFace;
   }
+
+  Widget _buildHiddenSpan({
+    required int startIndex,
+    required int endIndex,
+    required bool vertical,
+  }) => SizedBox(
+        key: ValueKey('meld-hidden-span-slot-$startIndex-$endIndex'),
+        width: geometry.cardFootprintWidth,
+        height: geometry.cardHeight,
+        child: IgnorePointer(
+          child: Center(
+            child: SizedBox(
+              width: geometry.cardWidth,
+              height: geometry.cardHeight,
+              child: Container(
+                key: ValueKey('meld-hidden-span-face-$startIndex-$endIndex'),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  border: Border.all(color: Colors.black, width: 2),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Center(
+                  child: Text(
+                    vertical ? '⋮' : '⋯',
+                    style: TextStyle(
+                      color: Colors.black,
+                      fontSize: vertical
+                          ? geometry.verticalExposedHeight * .7
+                          : null,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
 }

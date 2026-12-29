@@ -595,4 +595,21 @@ void main() {
       expect(rect.height, greaterThan(0));
     }
   });
+
+  testWidgets('draw pile count keeps compact typography', (tester) async {
+    final game = GameFactory.createInitialGame();
+    game.deck.cards.removeRange(43, game.deck.cards.length);
+
+    await tester.binding.setSurfaceSize(const Size(1000, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(home: GameScreen(game: game)));
+    await tester.pump();
+
+    final drawLabel = tester.widget<Text>(find.descendant(
+      of: find.byKey(const ValueKey('draw-pile')),
+      matching: find.byType(Text),
+    ));
+    expect(drawLabel.data, 'DRAW\n(43)');
+    expect(drawLabel.style!.letterSpacing, 0);
+  });
 }

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 class CompactAiStatus extends StatelessWidget {
@@ -9,6 +11,46 @@ class CompactAiStatus extends StatelessWidget {
     required this.playerName,
     required this.cardCount,
   });
+
+  static Size preferredSize(
+    BuildContext context, {
+    required String playerName,
+    required int cardCount,
+  }) {
+    double textWidth(String text, TextStyle style) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: Directionality.of(context),
+        maxLines: 1,
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      return painter.width;
+    }
+
+    double textHeight(String text, TextStyle style) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: Directionality.of(context),
+        maxLines: 1,
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      return painter.height;
+    }
+
+    final count = '\u00D7 $cardCount';
+    final nameWidth = textWidth(playerName, _nameStyle);
+    final countWidth = textWidth(count, _countStyle);
+    final contentHeight = math
+        .max(
+          math.max(
+            textHeight(playerName, _nameStyle),
+            textHeight(count, _countStyle),
+          ),
+          12,
+        )
+        .toDouble();
+    return Size(nameWidth + 4 + 14 + 3 + countWidth + 8, contentHeight + 4);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -29,27 +71,73 @@ class CompactAiStatus extends StatelessWidget {
           );
           final wideWidth = nameWidth + 4 + 14 + 3 + countWidth;
           final fanCountWidth = 14 + 2 + countWidth;
-          final content = !constraints.hasBoundedWidth ||
-                  availableWidth >= wideWidth
-              ? _wideContent
-              : availableWidth >= fanCountWidth
-                  ? _mediumContent
-                  : _narrowContent;
+          final nameHeight = _textHeight(context, playerName, _nameStyle);
+          final countHeight = _textHeight(
+            context,
+            '\u00D7 $cardCount',
+            _countStyle,
+          );
+          final wide = !constraints.hasBoundedWidth ||
+              availableWidth >= wideWidth;
+          final medium = !wide && availableWidth >= fanCountWidth;
+          final wideNameWidth = constraints.hasBoundedWidth
+              ? math.min(
+                  nameWidth,
+                  (availableWidth - 4 - 14 - 3 - countWidth)
+                      .clamp(0.0, availableWidth)
+                      .toDouble(),
+                ).toDouble()
+              : null;
+          final narrowNameWidth = constraints.hasBoundedWidth
+              ? math.min(
+                  nameWidth,
+                  (availableWidth - 14 - 2)
+                      .clamp(0.0, availableWidth)
+                      .toDouble(),
+                ).toDouble()
+              : null;
+          final normalContent = wide
+              ? _wideContent(wideNameWidth)
+              : medium
+                  ? _mediumContent(
+                      math.min(nameWidth, availableWidth).toDouble(),
+                    )
+                  : _narrowContent(narrowNameWidth);
+          final requiredHeight = wide
+              ? math.max(nameHeight, math.max(countHeight, 12))
+              : medium
+                  ? nameHeight + math.max(countHeight, 12)
+                  : math.max(12, nameHeight + countHeight);
+          final needsCompact = constraints.hasBoundedHeight &&
+              requiredHeight > constraints.maxHeight;
+          final content = needsCompact && constraints.hasBoundedWidth
+              ? _boundedCompactContent(
+                  availableWidth,
+                  countWidth,
+                  nameWidth,
+                )
+              : needsCompact
+                  ? _compactContent
+                  : normalContent;
+          final fittedContent = constraints.hasBoundedWidth ||
+                  constraints.hasBoundedHeight
+              ? FittedBox(fit: BoxFit.scaleDown, child: content)
+              : content;
           return Align(
             alignment: Alignment.center,
             widthFactor: 1,
             heightFactor: 1,
-            child: content,
+            child: fittedContent,
           );
         },
       ),
     );
   }
 
-  Widget get _wideContent => Row(
+  Widget _wideContent(double? nameWidth) => Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _nameText,
+          _nameText(nameWidth),
           const SizedBox(width: 4),
           _cardBacks,
           const SizedBox(width: 3),
@@ -57,11 +145,11 @@ class CompactAiStatus extends StatelessWidget {
         ],
       );
 
-  Widget get _mediumContent => Column(
+  Widget _mediumContent(double nameWidth) => Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          _nameText,
+          _nameText(nameWidth),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -73,7 +161,7 @@ class CompactAiStatus extends StatelessWidget {
         ],
       );
 
-  Widget get _narrowContent => Column(
+  Widget _narrowContent(double? nameWidth) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
@@ -86,7 +174,7 @@ class CompactAiStatus extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _nameText,
+                  _nameText(nameWidth),
                   _countText,
                 ],
               ),
@@ -100,8 +188,55 @@ class CompactAiStatus extends StatelessWidget {
       text: TextSpan(text: text, style: style),
       textDirection: Directionality.of(context),
       maxLines: 1,
+      textScaler: MediaQuery.textScalerOf(context),
     )..layout();
     return painter.width;
+  }
+
+  double _textHeight(BuildContext context, String text, TextStyle style) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      maxLines: 1,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    return painter.height;
+  }
+
+  Widget get _compactContent => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _nameText(null),
+          const SizedBox(width: 2),
+          _cardBacks,
+          const SizedBox(width: 2),
+          _countText,
+        ],
+      );
+
+  Widget _boundedCompactContent(
+    double availableWidth,
+    double countWidth,
+    double naturalNameWidth,
+  ) {
+    const gap = 2.0;
+    const cardWidth = 14.0;
+    final nameWidth = math.min(
+      naturalNameWidth,
+      (availableWidth - gap - cardWidth - gap - countWidth)
+          .clamp(0.0, availableWidth)
+          .toDouble(),
+    ).toDouble();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _nameText(nameWidth),
+        const SizedBox(width: gap),
+        _cardBacks,
+        const SizedBox(width: gap),
+        _countText,
+      ],
+    );
   }
 
   static const _nameStyle = TextStyle(
@@ -112,17 +247,18 @@ class CompactAiStatus extends StatelessWidget {
 
   static const _countStyle = TextStyle(color: Colors.white, fontSize: 11);
 
-  Widget get _nameText => FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.center,
-        child: Text(
-          playerName,
-          key: const ValueKey('compact-ai-status-name'),
-          maxLines: 1,
-          softWrap: false,
-          style: _nameStyle,
-        ),
-      );
+  Widget _nameText(double? maxWidth) {
+    final text = Text(
+      playerName,
+      key: const ValueKey('compact-ai-status-name'),
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.ellipsis,
+      semanticsLabel: playerName,
+      style: _nameStyle,
+    );
+    return maxWidth == null ? text : SizedBox(width: maxWidth, child: text);
+  }
 
   Widget get _countText => Text(
         '\u00D7 $cardCount',

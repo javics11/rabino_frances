@@ -13,6 +13,7 @@ import 'package:rabino_frances/widgets/meld_widget.dart';
 import 'package:rabino_frances/widgets/meld_orientation.dart';
 import 'package:rabino_frances/widgets/meld_display_projection.dart';
 import 'package:rabino_frances/widgets/card_geometry.dart';
+import 'package:rabino_frances/widgets/horizontal_meld_layout.dart';
 
 void main() {
   testWidgets('GameScreen wires vertical orientation to both meld areas', (
@@ -205,23 +206,6 @@ void main() {
     );
     final meldKey = GlobalKey();
     const availableHeight = 120.0;
-    final tableGeometry = CardGeometry.forMeldArea(
-      availableWidth: 390,
-      availableHeight: availableHeight -
-          2 * MeldAreaWidget.topInset -
-          MeldAreaWidget.borderWidth,
-      longestMeld: 9,
-      maxCardWidth: CardGeometry.maxCardWidth,
-    );
-    final projection = projectMeldForDisplay(
-      meld: meld,
-      compressionEnabled: true,
-      availableExtent: availableHeight -
-          2 * MeldAreaWidget.topInset -
-          MeldAreaWidget.borderWidth,
-      cardExtent: tableGeometry.cardHeight,
-      exposedExtent: tableGeometry.verticalExposedHeight,
-    );
 
     await tester.pumpWidget(
       MaterialApp(
@@ -241,6 +225,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    final renderedMeld = tester.widget<MeldWidget>(find.byType(MeldWidget));
+    final tableGeometry = renderedMeld.geometry;
+    final availableExtent = availableHeight -
+        2 * MeldAreaWidget.topInset -
+        MeldAreaWidget.borderWidth;
+    final projection = renderedMeld.projection!;
     final highlight = tester.getRect(
       find.byKey(const ValueKey('meld-hover-highlight-0')),
     );
@@ -249,8 +239,62 @@ void main() {
     );
     expect(highlight.height, closeTo(projection.height, 0.001));
     expect(border.height, closeTo(projection.height, 0.001));
+    expect(projection.height, closeTo(availableExtent, 0.001));
     expect(projection.height,
         lessThan(tableGeometry.verticalMeldHeight(meld.cards.length)));
+  });
+
+  testWidgets('five vertical melds use reduced spacing and fit their area', (
+    tester,
+  ) async {
+    final melds = List.generate(
+      5,
+      (meldIndex) => Meld(cards: [
+        for (var suitIndex = 0; suitIndex < 3; suitIndex++)
+          CardModel(
+            id: 100 + meldIndex * 10 + suitIndex,
+            rank: 7,
+            suit: SpanishSuit.values[suitIndex],
+          ),
+      ]),
+    );
+    final meldKeys = List.generate(5, (_) => GlobalKey());
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 520,
+              height: 240,
+              child: MeldAreaWidget(
+                melds: melds,
+                emptyText: 'MELDS',
+                orientation: MeldOrientation.vertical,
+                areaKey: GlobalKey(),
+                meldKeys: meldKeys,
+                availableWidth: 520,
+                availableHeight: 240,
+                maxCardWidth: CardGeometry.maxCardWidth,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final areaRect = tester.getRect(find.byKey(const ValueKey('meld-area-surface')));
+    final rects = meldKeys.map((key) => tester.getRect(find.byKey(key))).toList();
+    expect(rects, hasLength(5));
+    expect(rects.first.left, greaterThanOrEqualTo(areaRect.left));
+    expect(rects.last.right, lessThanOrEqualTo(areaRect.right));
+    for (var index = 1; index < rects.length; index++) {
+      expect(
+        rects[index].left - rects[index - 1].right,
+        closeTo(compactHorizontalWholeMeldSpacing, 1),
+      );
+    }
   });
 
   testWidgets('compressed horizontal meld renders a horizontal span', (
@@ -290,13 +334,105 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(tester.getSize(find.byType(MeldWidget)), const Size(200, 120));
+    expect(tester.getSize(find.byType(MeldWidget)), const Size(208, 120));
     expect(find.byKey(cardKeys[0]), findsOneWidget);
     expect(find.byKey(cardKeys[8]), findsOneWidget);
     expect(find.byKey(cardKeys[1]), findsNothing);
     expect(find.byKey(const ValueKey('meld-hidden-span-1-7')), findsOneWidget);
     expect(find.text('⋯'), findsOneWidget);
     expect(find.text('⋮'), findsNothing);
+  });
+
+  testWidgets('compressed placeholders keep card footprint when rotated', (
+    tester,
+  ) async {
+    final geometry = CardGeometry.desktop;
+    final meld = Meld(cards: [
+      for (var index = 0; index < 9; index++)
+        CardModel(
+          id: 8100 + index,
+          rank: 9 - index,
+          suit: SpanishSuit.bastos,
+        ),
+    ]);
+
+    for (final orientation in MeldOrientation.values) {
+      final projection = projectMeldForDisplay(
+        meld: meld,
+        compressionEnabled: true,
+        availableExtent: orientation == MeldOrientation.horizontal ? 200 : 120,
+        cardExtent: orientation == MeldOrientation.horizontal
+            ? geometry.cardWidth
+            : geometry.cardHeight,
+        exposedExtent: orientation == MeldOrientation.horizontal
+            ? geometry.horizontalMeldStep
+            : geometry.verticalExposedHeight,
+      );
+      for (var quarterTurns = 0; quarterTurns < 4; quarterTurns++) {
+        final cardKeys = List<GlobalKey>.generate(9, (_) => GlobalKey());
+        await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: RotatedBox(
+                quarterTurns: quarterTurns,
+                child: MeldWidget(
+                  meld: meld,
+                  orientation: orientation,
+                  geometry: geometry,
+                  projection: projection,
+                  cardKeys: cardKeys,
+                ),
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+
+        final cardRect = tester.getRect(find.byKey(cardKeys.first));
+        final placeholderRect = tester.getRect(
+          find.byKey(const ValueKey('meld-hidden-span-slot-1-7')),
+        );
+        final placeholderFace = tester.getRect(
+          find.byKey(const ValueKey('meld-hidden-span-face-1-7')),
+        );
+        expect(
+          placeholderRect.width,
+          closeTo(cardRect.width, .01),
+          reason:
+              '$orientation rotation $quarterTurns outer footprint width',
+        );
+        expect(
+          placeholderRect.height,
+          closeTo(cardRect.height, .01),
+          reason:
+              '$orientation rotation $quarterTurns outer footprint height',
+        );
+        expect(
+          placeholderFace.width,
+          closeTo(
+            quarterTurns.isOdd ? geometry.cardHeight : geometry.cardWidth,
+            .01,
+          ),
+          reason: '$orientation rotation $quarterTurns face width',
+        );
+        expect(
+          placeholderFace.height,
+          closeTo(
+            quarterTurns.isOdd ? geometry.cardWidth : geometry.cardHeight,
+            .01,
+          ),
+          reason: '$orientation rotation $quarterTurns face height',
+        );
+        final exposedExtent = orientation == MeldOrientation.horizontal
+            ? geometry.horizontalMeldStep
+            : geometry.verticalExposedHeight;
+        expect(
+          (placeholderRect.center - cardRect.center).distance,
+          closeTo(exposedExtent, .01),
+          reason: '$orientation rotation $quarterTurns overlap spacing',
+        );
+      }
+    }
   });
 
   testWidgets('horizontal meld area wraps whole melds without scrolling', (

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
@@ -21,6 +22,9 @@ import '../widgets/card_widget.dart';
 import '../widgets/card_back_widget.dart';
 import '../widgets/compact_ai_status.dart';
 import '../widgets/card_geometry.dart';
+import '../widgets/side_meld_stack_layout.dart';
+import '../widgets/horizontal_meld_layout.dart';
+import '../widgets/meld_display_projection.dart';
 import '../widgets/hand_layout.dart';
 import '../widgets/board_presentation_geometry.dart';
 import '../presentation/multiplayer_board_geometry.dart';
@@ -100,6 +104,8 @@ class _GameScreenState extends State<GameScreen>
   CardModel? _preservedDiscardDuringAiDiscard;
   bool _hideDiscardDuringAiPickup = false;
   final Map<int, GlobalKey> _opponentHandAreaKeys = <int, GlobalKey>{};
+  final Map<int, Map<int, GlobalKey>> _handCardKeysByOwner =
+      <int, Map<int, GlobalKey>>{};
   AnimationController? _aiActionController;
   OverlayEntry? _aiMovementEntry;
   List<_AiCardMovement> _activeAiMovements = const [];
@@ -134,6 +140,14 @@ class _GameScreenState extends State<GameScreen>
 
   GlobalKey _opponentHandAreaKeyFor(int ownerIndex) =>
       _opponentHandAreaKeys.putIfAbsent(ownerIndex, GlobalKey.new);
+
+  GlobalKey _handCardKeyFor(int ownerIndex, int cardId) =>
+      _handCardKeysByOwner
+          .putIfAbsent(ownerIndex, () => <int, GlobalKey>{})
+          .putIfAbsent(cardId, GlobalKey.new);
+
+  Map<int, GlobalKey> _handCardKeysFor(int ownerIndex) =>
+      _handCardKeysByOwner.putIfAbsent(ownerIndex, () => <int, GlobalKey>{});
 
   @override
   void initState() {
@@ -803,11 +817,16 @@ class _GameScreenState extends State<GameScreen>
                   opacity: _animatingCardIds.contains(displayCards[index].id)
                       ? 0
                       : 1,
-                  child: CardWidget(
-                    key: ValueKey('debug-opponent-card-$seat-${displayCards[index].id}'),
-                    card: displayCards[index],
-                    selected: false,
-                    geometry: geometry,
+                  child: KeyedSubtree(
+                    key: _handCardKeyFor(ownerIndex, displayCards[index].id),
+                    child: CardWidget(
+                      key: ValueKey(
+                        'debug-opponent-card-$seat-${displayCards[index].id}',
+                      ),
+                      card: displayCards[index],
+                      selected: false,
+                      geometry: geometry,
+                    ),
                   ),
                 ),
               ),
@@ -897,7 +916,16 @@ class _GameScreenState extends State<GameScreen>
           additionResult != null &&
           additionResult.isValid &&
           !additionResult.isUnique) {
-        newHoveredMeldBefore = meldOrientation.isBefore(position, meldRect);
+        final ownerSeat = seatForPlayer(
+          playerCount: widget.game.players.length,
+          playerIndex: dropResult.ownerPlayerIndex ?? 0,
+        );
+        newHoveredMeldBefore = meldOrientation.isBefore(
+          position,
+          meldRect,
+          rotationQuarterTurns: ownerSeat.meldQuarterTurns,
+          reverseOrder: meldOrientation.reversesForSeat(ownerSeat),
+        );
       }
 
 
@@ -990,6 +1018,10 @@ class _GameScreenState extends State<GameScreen>
 
   DropResult _findTableDropTarget(Offset position) {
     for (var ownerIndex = 0; ownerIndex < widget.game.players.length; ownerIndex++) {
+      final ownerSeat = seatForPlayer(
+        playerCount: widget.game.players.length,
+        playerIndex: ownerIndex,
+      );
       final result = DragDropService.findDropTarget(
         position: position,
         discardPileKey: discardPileKey,
@@ -997,6 +1029,9 @@ class _GameScreenState extends State<GameScreen>
         meldKeys: _meldKeysForOwner(ownerIndex),
         meldCardKeys: _meldCardKeysForOwner(ownerIndex),
         ownerPlayerIndex: ownerIndex,
+        rotationQuarterTurns: ownerSeat.meldQuarterTurns,
+        orientation: meldOrientation,
+        reverseOrder: meldOrientation.reversesForSeat(ownerSeat),
       );
       if (result.type == DropTargetType.discardPile ||
           result.type == DropTargetType.existingMeld) {
@@ -1100,19 +1135,17 @@ class _GameScreenState extends State<GameScreen>
               BoardPresentationGeometry.fromConstraints(
             width: constraints.maxWidth,
             height: constraints.maxHeight,
-            opponentLongestMeld: aiPlayer.melds.isEmpty
-                ? 0
-                : aiPlayer.melds
-                    .map((meld) => meld.cards.length)
-                    .reduce((a, b) => a > b ? a : b),
-            humanLongestMeld: player.melds.isEmpty
-                ? 0
-                : player.melds
-                    .map((meld) => meld.cards.length)
-                    .reduce((a, b) => a > b ? a : b),
           );
           final geometry = presentationGeometry.humanHand;
           final opponentGeometry = presentationGeometry.opponentHand;
+          final tableGeometry = presentationGeometry.table;
+          final initialMeldGeometry =
+              MeldAreaWidget.fitSingleStandardMeldGeometry(
+            orientation: meldOrientation,
+            availableWidth: constraints.maxWidth,
+            availableHeight: presentationGeometry.humanMeldHeight,
+            maxCardWidth: tableGeometry.cardWidth,
+          );
           final centreGeometry = presentationGeometry.centre;
           final boardWidth = constraints.maxWidth;
           final naturalHandWidth = HandLayout.fittedWidth(
@@ -1180,6 +1213,7 @@ class _GameScreenState extends State<GameScreen>
                             geometry: opponentGeometry,
                             compactVertical: true,
                             availableWidth: opponentSafeWidth,
+                            cardKeys: _handCardKeysFor(1),
                           ),
                         ),
                       );
@@ -1242,12 +1276,12 @@ class _GameScreenState extends State<GameScreen>
                                   : null,
                               emptyText: 'Combinaciones de ${aiPlayer.name}',
                               orientation: meldOrientation,
-                              geometry: opponentGeometry,
+                              rotationQuarterTurns:
+                                  PlayerSeat.top.meldQuarterTurns,
+                              geometry: initialMeldGeometry,
                               availableHeight: regionConstraints.maxHeight,
                               availableWidth: regionConstraints.maxWidth,
-                              maxCardWidth: meldOrientation == MeldOrientation.vertical
-                                  ? presentationGeometry.table.cardWidth
-                                  : null,
+                              maxCardWidth: initialMeldGeometry.cardWidth,
                               onMeldTapped: (meldIndex, position) =>
                                   _handleHumanMeldTapForOwner(1, meldIndex, position),
                             ),
@@ -1329,12 +1363,10 @@ class _GameScreenState extends State<GameScreen>
                     newMeldInsertionRow: newMeldInsertionRow,
                     emptyText: 'Combinaciones de ${player.name}',
                     orientation: meldOrientation,
-                    geometry: geometry,
+                    geometry: initialMeldGeometry,
                     availableHeight: regionConstraints.maxHeight,
                     availableWidth: regionConstraints.maxWidth,
-                    maxCardWidth: meldOrientation == MeldOrientation.vertical
-                        ? presentationGeometry.table.cardWidth
-                        : null,
+                    maxCardWidth: initialMeldGeometry.cardWidth,
 
                     onMeldTapped: (meldIndex, position) =>
                         _handleHumanMeldTapForOwner(0, meldIndex, position),
@@ -1397,6 +1429,7 @@ class _GameScreenState extends State<GameScreen>
                                 selectedIndexes: selectedCardIndexes,
                                 geometry: geometry,
                                 availableWidth: handWidth,
+                                cardKeys: _handCardKeysFor(0),
 
                                 onCardTapped: (index) {
                 if (_isLeaving || _isReplacingGame ||
@@ -1553,18 +1586,134 @@ class _GameScreenState extends State<GameScreen>
     );
   }
 
+  Rect _sideStatusRect({
+    required Rect areaRect,
+    required Rect preferredRect,
+    required List<Meld> melds,
+    required int playerCount,
+    required int playerIndex,
+    required CardGeometry geometry,
+  }) {
+    final seat = seatForPlayer(
+      playerCount: playerCount,
+      playerIndex: playerIndex,
+    );
+    final innerWidth = (areaRect.width - 2 * MeldAreaWidget.borderWidth)
+        .clamp(0, double.infinity)
+        .toDouble();
+    final innerHeight = (areaRect.height - 2 * MeldAreaWidget.topInset)
+        .clamp(0, double.infinity)
+        .toDouble();
+    final layout = calculateSideMeldStackLayout(
+      melds: melds,
+      orientation: meldOrientation,
+      availableWidth: innerWidth,
+      availableHeight: innerHeight,
+      maxCardWidth: geometry.cardWidth,
+      reverseRun: meldOrientation.reversesForSeat(seat),
+    );
+    final areaLocalRect = Offset.zero & areaRect.size;
+    final preferredLocalRect = preferredRect.shift(
+      Offset(-areaRect.left, -areaRect.top),
+    );
+    final placedStatus = placeSideStatusLabel(
+      layout: layout,
+      areaRect: areaLocalRect,
+      preferredRect: preferredLocalRect,
+      innerWidth: innerWidth,
+      innerLeftInset: MeldAreaWidget.borderWidth,
+      innerTopInset: MeldAreaWidget.topInset,
+    );
+    return (placedStatus ?? preferredLocalRect).shift(
+      Offset(areaRect.left, areaRect.top),
+    );
+  }
+
+  double _topMeldStatusReserve({
+    required Rect areaRect,
+    required Rect statusRect,
+    required List<Meld> melds,
+    required int playerCount,
+    required CardGeometry geometry,
+  }) {
+    final preferredReserve = statusRect.bottom - areaRect.top + 6;
+    if (melds.isEmpty) return preferredReserve;
+
+    final innerWidth =
+        (areaRect.width - 2 * MeldAreaWidget.borderWidth).clamp(0, double.infinity).toDouble();
+    final innerHeight = (areaRect.height -
+            2 * MeldAreaWidget.topInset -
+            MeldAreaWidget.borderWidth)
+        .clamp(0, double.infinity)
+        .toDouble();
+    final reverseRun = meldOrientation.reversesForSeat(PlayerSeat.top);
+    final renderedMeldBounds = <Rect>[];
+
+    if (meldOrientation == MeldOrientation.vertical) {
+      final fittedGeometry = fitVerticalMeldAreaGeometry(
+        melds: melds,
+        availableWidth: innerWidth,
+        availableHeight: innerHeight,
+        maxCardWidth: geometry.cardWidth,
+        meldSpacing: meldSpacingForCount(melds.length),
+        reverseRun: reverseRun,
+      );
+      final spacing = meldSpacingForCount(melds.length);
+      final rowWidth = melds.length *
+          (fittedGeometry.verticalMeldWidth + spacing);
+      for (var index = 0; index < melds.length; index++) {
+        final projection = projectMeldForDisplay(
+          meld: melds[index],
+          compressionEnabled: true,
+          availableExtent: innerHeight,
+          cardExtent: fittedGeometry.cardHeight,
+          exposedExtent: fittedGeometry.verticalExposedHeight,
+          reverseRun: reverseRun,
+        );
+        renderedMeldBounds.add(Rect.fromLTWH(
+          areaRect.left + MeldAreaWidget.borderWidth +
+              (innerWidth - rowWidth) / 2 +
+              index * (fittedGeometry.verticalMeldWidth + spacing) +
+              spacing / 2,
+          areaRect.top + MeldAreaWidget.topInset,
+          fittedGeometry.verticalMeldWidth,
+          projection.height,
+        ));
+      }
+    } else {
+      final layout = calculateHorizontalMeldLayout(
+        melds: melds,
+        availableWidth: innerWidth,
+        availableHeight: innerHeight,
+        maxCardWidth: geometry.cardWidth,
+        reverseRun: reverseRun,
+        rotationQuarterTurns: seatForPlayer(
+          playerCount: playerCount,
+          playerIndex: 2,
+        ).meldQuarterTurns,
+      );
+      for (final item in layout.items) {
+        renderedMeldBounds.add(Rect.fromLTWH(
+          areaRect.left + MeldAreaWidget.borderWidth +
+              (innerWidth - layout.rowWidths[item.rowIndex]) / 2 +
+              item.x,
+          areaRect.top + MeldAreaWidget.topInset +
+              layout.rowTop(item.rowIndex),
+          item.width,
+          item.height,
+        ));
+      }
+    }
+
+    return renderedMeldBounds.any((meldRect) => meldRect.overlaps(statusRect))
+        ? preferredReserve
+        : 0;
+  }
+
   Widget _buildThreePlayerBoard(BoxConstraints constraints) {
     final presentation = BoardPresentationGeometry.fromConstraints(
       width: constraints.maxWidth,
       height: constraints.maxHeight,
-      opponentLongestMeld: widget.game.players
-          .skip(1)
-          .expand((player) => player.melds)
-          .map((meld) => meld.cards.length)
-          .fold(0, (max, count) => count > max ? count : max),
-      humanLongestMeld: widget.game.players.first.melds
-          .map((meld) => meld.cards.length)
-          .fold(0, (max, count) => count > max ? count : max),
     );
     final controlReserve = _humanControlReserve(
       boardWidth: constraints.maxWidth,
@@ -1577,9 +1726,28 @@ class _GameScreenState extends State<GameScreen>
       humanControlsWidth: controlReserve,
       humanHandHeight: presentation.humanHand.cardHeight,
     );
+    final initialMeldGeometry =
+        MeldAreaWidget.fitSingleStandardMeldGeometry(
+      orientation: meldOrientation,
+      availableWidth: board.humanMeldRegion.width,
+      availableHeight: board.humanMeldRegion.height,
+      maxCardWidth: presentation.table.cardWidth,
+    );
     final human = widget.game.players[0];
     final right = widget.game.players[1];
     final top = widget.game.players[2];
+    final topStatusRegion = board.statusRegionFor(PlayerSeat.top)!;
+    final topStatusSize = CompactAiStatus.preferredSize(
+      context,
+      playerName: top.name,
+      cardCount: top.hand.length,
+    );
+    final topStatusRect = Rect.fromLTWH(
+      topStatusRegion.left,
+      topStatusRegion.top,
+      topStatusSize.width,
+      topStatusSize.height,
+    );
 
     Widget meldArea({
       required String keyName,
@@ -1601,12 +1769,24 @@ class _GameScreenState extends State<GameScreen>
             melds: melds,
             emptyText: 'Combinaciones de $ownerName',
             orientation: meldOrientation,
-            geometry: presentation.table,
+            rotationQuarterTurns: seatForPlayer(
+              playerCount: 3,
+              playerIndex: ownerIndex,
+            ).meldQuarterTurns,
+            stackMeldsVertically: ownerIndex == 1,
+            reservedTopSpace: ownerIndex == 2
+                ? _topMeldStatusReserve(
+                    areaRect: board.topMeldRegion,
+                    statusRect: topStatusRect,
+                    melds: melds,
+                    playerCount: 3,
+                    geometry: initialMeldGeometry,
+                  )
+                : 0,
+            geometry: initialMeldGeometry,
             availableHeight: regionConstraints.maxHeight,
             availableWidth: regionConstraints.maxWidth,
-            maxCardWidth: meldOrientation == MeldOrientation.vertical
-                ? presentation.table.cardWidth
-                : null,
+            maxCardWidth: initialMeldGeometry.cardWidth,
             hoveredMeldIndex: hoveredMeldOwnerIndex == ownerIndex
                 ? hoveredMeldIndex
                 : null,
@@ -1622,6 +1802,15 @@ class _GameScreenState extends State<GameScreen>
         ),
       );
     }
+
+    final rightStatusRect = _sideStatusRect(
+      areaRect: board.rightMeldRegion,
+      preferredRect: board.statusRegionFor(PlayerSeat.right)!,
+      melds: right.melds,
+      playerCount: 3,
+      playerIndex: 1,
+      geometry: initialMeldGeometry,
+    );
 
     return Container(
       key: const ValueKey('table-surface'),
@@ -1661,15 +1850,6 @@ class _GameScreenState extends State<GameScreen>
             cardCount: top.hand.length,
           ),
         ),
-        Positioned(
-          left: board.statusRegionFor(PlayerSeat.right)!.left,
-          top: board.statusRegionFor(PlayerSeat.right)!.top,
-          child: CompactAiStatus(
-            key: const ValueKey('ai-1-status'),
-            playerName: right.name,
-            cardCount: right.hand.length,
-          ),
-        ),
         _buildDebugOpponentHand(
           top,
           board.statusRegionFor(PlayerSeat.top)!,
@@ -1678,9 +1858,17 @@ class _GameScreenState extends State<GameScreen>
         ),
         _buildDebugOpponentHand(
           right,
-          board.statusRegionFor(PlayerSeat.right)!,
+          rightStatusRect,
           'right',
           1,
+        ),
+        Positioned.fromRect(
+          rect: rightStatusRect,
+          child: CompactAiStatus(
+            key: const ValueKey('ai-1-status'),
+            playerName: right.name,
+            cardCount: right.hand.length,
+          ),
         ),
         Positioned(
           right: 4,
@@ -1800,14 +1988,6 @@ class _GameScreenState extends State<GameScreen>
     final presentation = BoardPresentationGeometry.fromConstraints(
       width: constraints.maxWidth,
       height: constraints.maxHeight,
-      opponentLongestMeld: widget.game.players
-          .skip(1)
-          .expand((player) => player.melds)
-          .map((meld) => meld.cards.length)
-          .fold(0, (max, count) => count > max ? count : max),
-      humanLongestMeld: widget.game.players.first.melds
-          .map((meld) => meld.cards.length)
-          .fold(0, (max, count) => count > max ? count : max),
     );
     final controlReserve = _humanControlReserve(
       boardWidth: constraints.maxWidth,
@@ -1820,26 +2000,26 @@ class _GameScreenState extends State<GameScreen>
       humanControlsWidth: controlReserve,
       humanHandHeight: presentation.humanHand.cardHeight,
     );
+    final initialMeldGeometry =
+        MeldAreaWidget.fitSingleStandardMeldGeometry(
+      orientation: meldOrientation,
+      availableWidth: board.humanMeldRegion.width,
+      availableHeight: board.humanMeldRegion.height,
+      maxCardWidth: presentation.table.cardWidth,
+    );
     final human = widget.game.players[0];
     final right = widget.game.players[1];
     final top = widget.game.players[2];
     final left = widget.game.players[3];
-    final sharedTableGeometry = fourPlayerSharedTableGeometry(
+    final centreGeometry = fourPlayerSharedTableGeometry(
       tableGeometry: presentation.table,
       pilesRegion: board.pilesRegion,
-      meldAreaHeight: meldOrientation == MeldOrientation.vertical
-          ? board.humanMeldRegion.height
-          : null,
-      longestMeld: widget.game.players
-          .expand((player) => player.melds)
-          .map((meld) => meld.cards.length)
-          .fold(1, (max, count) => count > max ? count : max),
     );
     const pileIndicatorHeight = 18.0;
     const pileGap = 6.0;
     const pileIndicatorGap = 4.0;
 
-    // Shared four-player table scale and territory clipping.
+    // Each meld area fits its own content; the center piles retain a shared scale.
     Widget meldArea({
       required String keyName,
       required int ownerIndex,
@@ -1860,12 +2040,25 @@ class _GameScreenState extends State<GameScreen>
             melds: melds,
             emptyText: 'Combinaciones de $ownerName',
             orientation: meldOrientation,
-            geometry: sharedTableGeometry,
+            rotationQuarterTurns: seatForPlayer(
+              playerCount: 4,
+              playerIndex: ownerIndex,
+            ).meldQuarterTurns,
+            stackMeldsVertically: ownerIndex == 1 || ownerIndex == 3,
+            geometry: initialMeldGeometry,
             availableHeight: regionConstraints.maxHeight,
             availableWidth: regionConstraints.maxWidth,
-            maxCardWidth: sharedTableGeometry.cardWidth,
+            maxCardWidth: initialMeldGeometry.cardWidth,
             clipContent: true,
-            lockCardWidth: true,
+            reservedTopSpace: ownerIndex == 2
+                ? _topMeldStatusReserve(
+                    areaRect: board.topMeldRegion,
+                    statusRect: board.statusRegionFor(PlayerSeat.top)!,
+                    melds: melds,
+                    playerCount: 4,
+                    geometry: initialMeldGeometry,
+                  )
+                : 0,
             hoveredMeldIndex: hoveredMeldOwnerIndex == ownerIndex
                 ? hoveredMeldIndex
                 : null,
@@ -1881,6 +2074,23 @@ class _GameScreenState extends State<GameScreen>
         ),
       );
     }
+
+    final rightStatusRect = _sideStatusRect(
+      areaRect: board.rightMeldRegion,
+      preferredRect: board.statusRegionFor(PlayerSeat.right)!,
+      melds: right.melds,
+      playerCount: 4,
+      playerIndex: 1,
+      geometry: initialMeldGeometry,
+    );
+    final leftStatusRect = _sideStatusRect(
+      areaRect: board.leftMeldRegion!,
+      preferredRect: board.statusRegionFor(PlayerSeat.left)!,
+      melds: left.melds,
+      playerCount: 4,
+      playerIndex: 3,
+      geometry: initialMeldGeometry,
+    );
 
     return Container(
       key: const ValueKey('table-surface'),
@@ -1926,22 +2136,6 @@ class _GameScreenState extends State<GameScreen>
               cardCount: top.hand.length,
             ),
           ),
-          Positioned.fromRect(
-            rect: board.statusRegionFor(PlayerSeat.right)!,
-            child: CompactAiStatus(
-              key: const ValueKey('ai-1-status'),
-              playerName: right.name,
-              cardCount: right.hand.length,
-            ),
-          ),
-          Positioned.fromRect(
-            rect: board.statusRegionFor(PlayerSeat.left)!,
-            child: CompactAiStatus(
-              key: const ValueKey('ai-3-status'),
-              playerName: left.name,
-              cardCount: left.hand.length,
-            ),
-          ),
           _buildDebugOpponentHand(
             top,
             board.statusRegionFor(PlayerSeat.top)!,
@@ -1950,15 +2144,31 @@ class _GameScreenState extends State<GameScreen>
           ),
           _buildDebugOpponentHand(
             right,
-            board.statusRegionFor(PlayerSeat.right)!,
+            rightStatusRect,
             'right',
             1,
           ),
           _buildDebugOpponentHand(
             left,
-            board.statusRegionFor(PlayerSeat.left)!,
+            leftStatusRect,
             'left',
             3,
+          ),
+          Positioned.fromRect(
+            rect: rightStatusRect,
+            child: CompactAiStatus(
+              key: const ValueKey('ai-1-status'),
+              playerName: right.name,
+              cardCount: right.hand.length,
+            ),
+          ),
+          Positioned.fromRect(
+            rect: leftStatusRect,
+            child: CompactAiStatus(
+              key: const ValueKey('ai-3-status'),
+              playerName: left.name,
+              cardCount: left.hand.length,
+            ),
           ),
           Positioned(
             right: 4,
@@ -1992,7 +2202,7 @@ class _GameScreenState extends State<GameScreen>
                 final pileHeight =
                     pileIndicatorHeight +
                     pileIndicatorGap +
-                    sharedTableGeometry.cardHeight * 2 +
+                    centreGeometry.cardHeight * 2 +
                     pileGap;
                 final pileTop =
                     ((pileConstraints.maxHeight - pileHeight) / 2)
@@ -2011,9 +2221,9 @@ class _GameScreenState extends State<GameScreen>
                         children: [
                           const SizedBox(height: pileIndicatorHeight),
                           const SizedBox(height: pileIndicatorGap),
-                          _buildDrawPile(sharedTableGeometry),
+                          _buildDrawPile(centreGeometry),
                           const SizedBox(height: pileGap),
-                          _buildDiscardPile(sharedTableGeometry),
+                          _buildDiscardPile(centreGeometry),
                         ],
                       ),
                     ),
@@ -2068,6 +2278,7 @@ class _GameScreenState extends State<GameScreen>
       selectedIndexes: selectedCardIndexes,
       geometry: geometry,
       availableWidth: availableWidth,
+      cardKeys: _handCardKeysFor(0),
       onCardTapped: (index) {
         if (_isLeaving || _isReplacingGame ||
             widget.game.currentPlayerIndex != 0) {
@@ -2283,10 +2494,19 @@ class _GameScreenState extends State<GameScreen>
         _meldKeysForOwner(ownerIndex)[meldIndex],
       );
       if (rect != null) {
+        final ownerSeat = seatForPlayer(
+          playerCount: widget.game.players.length,
+          playerIndex: ownerIndex,
+        );
         alternative = gameService.selectTableMeldAdditionAlternative(
           target,
           result,
-          meldOrientation.isBefore(position, rect),
+          meldOrientation.isBefore(
+            position,
+            rect,
+            rotationQuarterTurns: ownerSeat.meldQuarterTurns,
+            reverseOrder: meldOrientation.reversesForSeat(ownerSeat),
+          ),
         );
       }
     }
@@ -2508,6 +2728,7 @@ class _GameScreenState extends State<GameScreen>
             style: const TextStyle(
               color: Colors.white,
               fontWeight: FontWeight.bold,
+              letterSpacing: 0,
             ),
           ),
         ),
@@ -2664,6 +2885,13 @@ class _GameScreenState extends State<GameScreen>
       final handKey = _opponentHandAreaKeyFor(playerIndex);
       final handRect = DragDropService.getGlobalRect(handKey);
       final ownerIndex = action.ownerPlayerIndex;
+      final handSourceRects = <int, Rect>{};
+      for (final id in action.cardIds) {
+        final cardRect = DragDropService.getGlobalRect(
+          _handCardKeyFor(playerIndex, id),
+        );
+        if (cardRect != null) handSourceRects[id] = cardRect;
+      }
       final drawSourceRect = action.kind == AiTurnActionKind.draw
           ? DragDropService.getGlobalRect(
               action.drawSource == AiDrawSource.discard
@@ -2671,6 +2899,7 @@ class _GameScreenState extends State<GameScreen>
                   : drawPileKey,
             )
           : null;
+      final recoveredJokerSourceRects = <int, Rect>{};
       final beforeMeldRect = action.recoveredJokerIds.isNotEmpty &&
               ownerIndex != null &&
               action.meldIndex != null &&
@@ -2679,6 +2908,22 @@ class _GameScreenState extends State<GameScreen>
               _meldKeysForOwner(ownerIndex)[action.meldIndex!],
             )
           : null;
+      if (ownerIndex != null && action.meldIndex != null &&
+          action.meldIndex! < widget.game.players[ownerIndex].melds.length) {
+        final oldMeld = widget.game.players[ownerIndex].melds[action.meldIndex!];
+        final cardKeys = _meldCardKeysForOwner(ownerIndex);
+        if (action.meldIndex! < cardKeys.length) {
+          for (final id in action.recoveredJokerIds) {
+            final cardIndex = oldMeld.cards.indexWhere((card) => card.id == id);
+            if (cardIndex >= 0 && cardIndex < cardKeys[action.meldIndex!].length) {
+              final cardRect = DragDropService.getGlobalRect(
+                cardKeys[action.meldIndex!][cardIndex],
+              );
+              if (cardRect != null) recoveredJokerSourceRects[id] = cardRect;
+            }
+          }
+        }
+      }
 
       setState(() {
         if (action.kind == AiTurnActionKind.discard) {
@@ -2711,18 +2956,28 @@ class _GameScreenState extends State<GameScreen>
         );
       }
       final handDestination = DragDropService.getGlobalRect(handKey);
+      Rect? handCardRectFor(int id) =>
+          DragDropService.getGlobalRect(_handCardKeyFor(playerIndex, id));
+      Rect handSlotFor(int id) =>
+          handCardRectFor(id) ?? handDestination ?? handRect ?? Rect.zero;
+      double? unrotatedCardWidthFromRect(Rect? rect) => rect == null
+          ? null
+          : CardGeometry.faceWidthFromOuterRect(rect);
       final movements = <_AiCardMovement>[];
       if (action.kind == AiTurnActionKind.draw &&
           drawSourceRect != null &&
           handRect != null) {
         final card = _cardById(action.stateAfter, action.cardIds.single);
         if (card != null) {
+          final handCardRect = handCardRectFor(card.id);
           movements.add(_AiCardMovement(
             card: card,
             from: drawSourceRect,
-            to: handRect,
+            to: handSlotFor(card.id),
             revealOnArrival: false,
             showFaceDuringMovement: action.drawSource == AiDrawSource.discard,
+            startCardWidth: unrotatedCardWidthFromRect(drawSourceRect),
+            endCardWidth: unrotatedCardWidthFromRect(handCardRect),
           ));
         }
       }
@@ -2731,6 +2986,9 @@ class _GameScreenState extends State<GameScreen>
           final card = _cardById(action.stateAfter, id);
           if (card != null) {
             var cardDestination = destinationRect;
+            var destinationQuarterTurns = 0;
+            double? destinationCardWidth;
+            var destinationCornerLayout = CardCornerLayout.vertical;
             if (ownerIndex != null && action.meldIndex != null) {
               final meld = action.stateAfter.players[ownerIndex]
                   .melds[action.meldIndex!];
@@ -2738,18 +2996,36 @@ class _GameScreenState extends State<GameScreen>
               final cardKeys = _meldCardKeysForOwner(ownerIndex);
               if (cardIndex >= 0 && action.meldIndex! < cardKeys.length &&
                   cardIndex < cardKeys[action.meldIndex!].length) {
-                cardDestination = DragDropService.getGlobalRect(
-                      cardKeys[action.meldIndex!][cardIndex],
-                    ) ??
-                    cardDestination;
+                final renderedCardRect = DragDropService.getGlobalRect(
+                  cardKeys[action.meldIndex!][cardIndex],
+                );
+                if (renderedCardRect != null) {
+                  cardDestination = renderedCardRect;
+                  destinationQuarterTurns = seatForPlayer(
+                    playerCount: widget.game.players.length,
+                    playerIndex: ownerIndex,
+                  ).meldQuarterTurns;
+                  destinationCardWidth = CardGeometry.faceWidthFromOuterRect(
+                    renderedCardRect,
+                    quarterTurns: destinationQuarterTurns,
+                  );
+                  destinationCornerLayout = meldOrientation == MeldOrientation.vertical
+                      ? CardCornerLayout.horizontal
+                      : CardCornerLayout.vertical;
+                }
               }
             }
             movements.add(_AiCardMovement(
               card: card,
-              from: handRect,
+              from: handSourceRects[id] ?? handRect,
               to: cardDestination,
               revealOnArrival: true,
               spreadAtDestination: false,
+              spreadAtSource: handSourceRects[id] == null,
+              startCardWidth: unrotatedCardWidthFromRect(handSourceRects[id]),
+              endRotationQuarterTurns: destinationQuarterTurns,
+              endCardWidth: destinationCardWidth,
+              endCornerLayout: destinationCornerLayout,
             ));
           }
         }
@@ -2758,11 +3034,36 @@ class _GameScreenState extends State<GameScreen>
         for (final id in action.recoveredJokerIds) {
           final card = _cardById(action.stateAfter, id);
           if (card != null) {
+            final jokerDestination = handSlotFor(id);
+            final handCardRect = handCardRectFor(id);
             movements.add(_AiCardMovement(
               card: card,
-              from: beforeMeldRect,
-              to: handDestination,
+              from: recoveredJokerSourceRects[id] ?? beforeMeldRect,
+              to: jokerDestination,
               revealOnArrival: false,
+              spreadAtSource: recoveredJokerSourceRects[id] == null,
+              spreadAtDestination: handCardRect == null,
+              startRotationQuarterTurns: ownerIndex == null
+                  ? 0
+                  : seatForPlayer(
+                      playerCount: widget.game.players.length,
+                      playerIndex: ownerIndex,
+                    ).meldQuarterTurns,
+              startCardWidth: recoveredJokerSourceRects[id] == null
+                  ? null
+                  : CardGeometry.faceWidthFromOuterRect(
+                      recoveredJokerSourceRects[id]!,
+                      quarterTurns: ownerIndex == null
+                          ? 0
+                          : seatForPlayer(
+                              playerCount: widget.game.players.length,
+                              playerIndex: ownerIndex,
+                            ).meldQuarterTurns,
+                    ),
+              startCornerLayout: meldOrientation == MeldOrientation.vertical
+                  ? CardCornerLayout.horizontal
+                  : CardCornerLayout.vertical,
+              endCardWidth: unrotatedCardWidthFromRect(handCardRect),
             ));
           }
         }
@@ -2829,10 +3130,25 @@ class _GameScreenState extends State<GameScreen>
     final overlayObject = overlay.context.findRenderObject();
     if (overlayObject is! RenderBox || !overlayObject.hasSize) return true;
 
-    Rect localRect(Rect global) => Rect.fromPoints(
-          overlayObject.globalToLocal(global.topLeft),
-          overlayObject.globalToLocal(global.bottomRight),
-        );
+    Rect localRect(Rect global) {
+      final corners = [
+        overlayObject.globalToLocal(global.topLeft),
+        overlayObject.globalToLocal(global.topRight),
+        overlayObject.globalToLocal(global.bottomLeft),
+        overlayObject.globalToLocal(global.bottomRight),
+      ];
+      var left = corners.first.dx;
+      var right = left;
+      var top = corners.first.dy;
+      var bottom = top;
+      for (final point in corners.skip(1)) {
+        if (point.dx < left) left = point.dx;
+        if (point.dx > right) right = point.dx;
+        if (point.dy < top) top = point.dy;
+        if (point.dy > bottom) bottom = point.dy;
+      }
+      return Rect.fromLTRB(left, top, right, bottom);
+    }
 
     _activeAiMovements = [
       for (final movement in movements)
@@ -2842,7 +3158,14 @@ class _GameScreenState extends State<GameScreen>
           to: localRect(movement.to),
           revealOnArrival: movement.revealOnArrival,
           showFaceDuringMovement: movement.showFaceDuringMovement,
+          spreadAtSource: movement.spreadAtSource,
           spreadAtDestination: movement.spreadAtDestination,
+          startRotationQuarterTurns: movement.startRotationQuarterTurns,
+          endRotationQuarterTurns: movement.endRotationQuarterTurns,
+          startCardWidth: movement.startCardWidth,
+          endCardWidth: movement.endCardWidth,
+          startCornerLayout: movement.startCornerLayout,
+          endCornerLayout: movement.endCornerLayout,
         ),
     ];
     final controller = AnimationController(
@@ -2894,35 +3217,70 @@ class _GameScreenState extends State<GameScreen>
     int count,
     double t,
   ) {
-    final cardWidth = movement.to.width.clamp(24.0, 56.0).toDouble();
+    double fittedWidth(double? width, Rect fallback) => (width ??
+            fallback.width.clamp(24.0, 56.0).toDouble())
+        .clamp(1.0, CardGeometry.maxCardWidth)
+        .toDouble();
+    var startQuarterTurns = movement.startRotationQuarterTurns % 4;
+    var endQuarterTurns = movement.endRotationQuarterTurns % 4;
+    if (startQuarterTurns == 3) startQuarterTurns = -1;
+    if (endQuarterTurns == 3) endQuarterTurns = -1;
+    final quarterTurns = startQuarterTurns +
+        (endQuarterTurns - startQuarterTurns) * t;
+    final startWidth = fittedWidth(movement.startCardWidth, movement.from);
+    final endWidth = fittedWidth(movement.endCardWidth, movement.to);
+    final cardWidth = startWidth + (endWidth - startWidth) * t;
     final cardHeight = cardWidth * CardGeometry.cardAspectRatio;
-    final spread = (index - (count - 1) / 2) * 20.0;
-    final fromCenter = movement.from.center + Offset(spread, 0);
-    final toCenter = movement.to.center +
-        (movement.spreadAtDestination ? Offset(spread, 0) : Offset.zero);
-    final center = Offset.lerp(fromCenter, toCenter, t)!;
     final geometry = CardGeometry.fromWidth(
       cardWidth,
       allowBelowMinimum: true,
     );
+    final cardOuterWidth = geometry.cardFootprintWidth;
+    final spread = (index - (count - 1) / 2) * 20.0;
+    final fromCenter = movement.from.center +
+        (movement.spreadAtSource ? Offset(spread, 0) : Offset.zero);
+    final toCenter = movement.to.center +
+        (movement.spreadAtDestination ? Offset(spread, 0) : Offset.zero);
+    final center = Offset.lerp(fromCenter, toCenter, t)!;
+    final angle = quarterTurns * math.pi / 2;
+    final visualBounds = geometry.rotatedOuterBounds(angle);
     final showFace = kDebugMode && _showOpponentCards ||
         movement.showFaceDuringMovement ||
         (movement.revealOnArrival && t >= .78);
     return Positioned(
-      left: center.dx - cardWidth / 2,
-      top: center.dy - cardHeight / 2,
-      child: KeyedSubtree(
+      left: center.dx - visualBounds.width / 2,
+      top: center.dy - visualBounds.height / 2,
+      width: visualBounds.width,
+      height: visualBounds.height,
+      child: Center(
         key: ValueKey('ai-moving-card-${movement.card.id}'),
-        child: showFace
-            ? DefaultTextStyle.merge(
-                style: const TextStyle(color: Colors.black),
-                child: CardWidget(
-                  card: movement.card,
-                  selected: false,
-                  geometry: geometry,
-                ),
-              )
-            : CardBackWidget(geometry: geometry, deck: movement.card.deck),
+        child: OverflowBox(
+          minWidth: cardOuterWidth,
+          maxWidth: cardOuterWidth,
+          minHeight: cardHeight,
+          maxHeight: cardHeight,
+          alignment: Alignment.center,
+          child: Transform.rotate(
+            angle: angle,
+            child: showFace
+                ? DefaultTextStyle.merge(
+                    style: const TextStyle(color: Colors.black),
+                    child: CardWidget(
+                      card: movement.card,
+                      selected: false,
+                      geometry: geometry,
+                      cornerLayout: t < .5
+                          ? movement.startCornerLayout
+                          : movement.endCornerLayout,
+                      geometryAnimationDuration: Duration.zero,
+                    ),
+                  )
+                : CardBackWidget(
+                    geometry: geometry,
+                    deck: movement.card.deck,
+                  ),
+          ),
+        ),
       ),
     );
   }
@@ -2953,7 +3311,14 @@ class _AiCardMovement {
   final Rect to;
   final bool revealOnArrival;
   final bool showFaceDuringMovement;
+  final bool spreadAtSource;
   final bool spreadAtDestination;
+  final int startRotationQuarterTurns;
+  final int endRotationQuarterTurns;
+  final double? startCardWidth;
+  final double? endCardWidth;
+  final CardCornerLayout startCornerLayout;
+  final CardCornerLayout endCornerLayout;
 
   const _AiCardMovement({
     required this.card,
@@ -2961,6 +3326,13 @@ class _AiCardMovement {
     required this.to,
     required this.revealOnArrival,
     this.showFaceDuringMovement = false,
+    this.spreadAtSource = true,
     this.spreadAtDestination = true,
+    this.startRotationQuarterTurns = 0,
+    this.endRotationQuarterTurns = 0,
+    this.startCardWidth,
+    this.endCardWidth,
+    this.startCornerLayout = CardCornerLayout.vertical,
+    this.endCornerLayout = CardCornerLayout.vertical,
   });
 }

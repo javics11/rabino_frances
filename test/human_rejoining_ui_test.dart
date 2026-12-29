@@ -55,13 +55,14 @@ void main() {
     tester.view.devicePixelRatio = 1;
     final game = pendingRejoiningGame();
 
-    await tester.pumpWidget(MaterialApp(
-      home: MediaQuery(
-        data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
-        child: GameScreen(game: game),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+          child: GameScreen(game: game),
+        ),
       ),
-    ));
-
+    );
     expect(tester.takeException(), isNull);
     expect(find.text('Tu puntuación actual: 160 puntos'), findsOneWidget);
     expect(find.text('Puntuación al reengancharte: 140 puntos'), findsOneWidget);
@@ -76,7 +77,35 @@ void main() {
     await tester.ensureVisible(decline);
     await tester.pump();
     expect(decline.hitTestable(), findsOneWidget);
-    expect(tester.takeException(), isNull);
+
+    await tester.tap(accept);
+    await tester.pump();
+    expect(game.players.first.isParticipating, isTrue);
+    expect(game.players.first.rejoiningCount, 1);
+    expect(find.byKey(const ValueKey('human-rejoining-title')), findsNothing);
+  });
+
+  testWidgets('rejoining dialog fits a narrow mobile viewport at normal text',
+      (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+
+    await tester.pumpWidget(
+      MaterialApp(home: GameScreen(game: pendingRejoiningGame())),
+    );
+
+    expect(
+      tester.takeException(),
+      isNull,
+      reason: 'Unexpected error in narrow normal-text rejoining layout:\n'
+          'see the captured Flutter test output for details',
+    );
+    final accept = find.byKey(const ValueKey('accept-human-rejoining'));
+    final decline = find.byKey(const ValueKey('decline-human-rejoining'));
+    expect(accept.hitTestable(), findsOneWidget);
+    expect(decline.hitTestable(), findsOneWidget);
   });
 
   testWidgets('rejoining dialog keeps both actions side by side on a typical phone',

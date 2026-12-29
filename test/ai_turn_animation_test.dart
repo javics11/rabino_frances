@@ -12,6 +12,7 @@ import 'package:rabino_frances/services/ai_service.dart';
 import 'package:rabino_frances/services/game_persistence.dart';
 import 'package:rabino_frances/widgets/card_back_widget.dart';
 import 'package:rabino_frances/widgets/card_widget.dart';
+import 'package:rabino_frances/widgets/meld_orientation.dart';
 
 CardModel _card(int id, int rank, SpanishSuit suit) =>
     CardModel(id: id, rank: rank, suit: suit);
@@ -97,6 +98,121 @@ Game _discardDrawThenMeldGame() {
       _card(304, 5, SpanishSuit.oros),
       _card(305, 2, SpanishSuit.copas),
       _card(306, 3, SpanishSuit.copas),
+    ]);
+  return game;
+}
+
+Game _sideMeldAnimationGame({
+  required bool extension,
+  int playerIndex = 1,
+}) {
+  final deck = Deck()..cards.clear();
+  final players = [
+    Player('Human'),
+    Player('Right AI'),
+    Player('Top'),
+    Player('Left AI'),
+  ];
+  final game = Game(deck: deck, players: players)
+    ..currentPlayerIndex = playerIndex
+    ..firstTurnOfRound = false
+    ..hasDrawnThisTurn = true;
+  final ai = players[playerIndex]
+    ..hasOpened = true
+    ..openingState = OpeningState.completed;
+  if (extension) {
+    ai.melds.add(Meld(cards: [
+      _card(810, 5, SpanishSuit.oros),
+      _card(811, 6, SpanishSuit.oros),
+      _card(812, 7, SpanishSuit.oros),
+    ]));
+    ai.hand.addAll([
+      _card(813, 8, SpanishSuit.oros),
+      _card(814, 2, SpanishSuit.copas),
+      _card(815, 3, SpanishSuit.bastos),
+    ]);
+  } else {
+    ai.hand.addAll([
+      _card(820, 11, SpanishSuit.espadas),
+      _card(821, 12, SpanishSuit.espadas),
+      _card(822, 13, SpanishSuit.espadas),
+      _card(823, 2, SpanishSuit.copas),
+      _card(824, 3, SpanishSuit.bastos),
+    ]);
+  }
+  return game;
+}
+
+Game _jokerRecoveryAnimationGame() {
+  final deck = Deck()..cards.clear();
+  final players = [Player('Human'), Player('AI')];
+  final game = Game(deck: deck, players: players)
+    ..currentPlayerIndex = 1
+    ..firstTurnOfRound = false
+    ..hasDrawnThisTurn = true;
+  final joker = CardModel(id: 1203, isJoker: true);
+  players[1]
+    ..hasOpened = true
+    ..openingState = OpeningState.completed
+    ..melds.add(Meld(
+      cards: [
+        _card(1200, 10, SpanishSuit.bastos),
+        _card(1201, 10, SpanishSuit.copas),
+        _card(1202, 10, SpanishSuit.oros),
+        joker,
+      ],
+      jokerAssignments: {
+        joker.id: const JokerAssignment(
+          jokerId: 1203,
+          rank: 10,
+          suit: SpanishSuit.espadas,
+        ),
+      },
+    ))
+    ..hand.addAll([
+      _card(1204, 10, SpanishSuit.espadas),
+      _card(1205, 9, SpanishSuit.bastos),
+      _card(1206, 8, SpanishSuit.copas),
+    ]);
+  return game;
+}
+
+Game _sideJokerRecoveryAnimationGame(int ownerIndex) {
+  final deck = Deck()..cards.clear();
+  final players = [
+    Player('Human'),
+    Player('Right AI'),
+    Player('Top'),
+    Player('Left AI'),
+  ];
+  final game = Game(deck: deck, players: players)
+    ..currentPlayerIndex = ownerIndex
+    ..firstTurnOfRound = false
+    ..hasDrawnThisTurn = true;
+  final meldOwnerIndex = ownerIndex == 1 ? 3 : 1;
+  final joker = CardModel(id: 1203, isJoker: true);
+  players[meldOwnerIndex].melds.add(Meld(
+      cards: [
+        _card(1200, 10, SpanishSuit.bastos),
+        _card(1201, 10, SpanishSuit.copas),
+        _card(1202, 10, SpanishSuit.oros),
+        joker,
+      ],
+      jokerAssignments: {
+        joker.id: const JokerAssignment(
+          jokerId: 1203,
+          rank: 10,
+          suit: SpanishSuit.espadas,
+        ),
+      },
+    ));
+  players[ownerIndex]
+    ..hasOpened = true
+    ..openingState = OpeningState.completed
+    ..hand.addAll([
+      _card(1204, 10, SpanishSuit.espadas),
+      _card(1205, 9, SpanishSuit.bastos),
+      _card(1206, 8, SpanishSuit.copas),
     ]);
   return game;
 }
@@ -187,9 +303,10 @@ bool _actionIsApplied(
     return false;
   }
   final meldIds = player.melds[meldIndex].cards.map((card) => card.id).toSet();
+  final actingPlayer = game.players[game.currentPlayerIndex];
   return action.cardIds.every(meldIds.contains) &&
       action.recoveredJokerIds.every(
-        (id) => player.hand.any((card) => card.id == id),
+        (id) => actingPlayer.hand.any((card) => card.id == id),
       );
 }
 
@@ -305,6 +422,143 @@ void main() {
         contains(1203));
     expect(game.players[0].melds.single.cards, contains(joker));
     expect(game.players[1].hand.map((card) => card.id), [1204, 1205, 1206]);
+  });
+
+  testWidgets('recovered Joker animates from its meld slot to its own hand slot', (
+    tester,
+  ) async {
+    final game = _jokerRecoveryAnimationGame();
+    final expectedIds = _allIds(game);
+    final plan = AiService(game: game).planTurn();
+    final extension = plan.actions.first;
+    expect(extension.kind, AiTurnActionKind.meldExtension);
+    expect(extension.recoveredJokerIds, [1203]);
+    await tester.pumpWidget(MaterialApp(
+      home: GameScreen(
+        game: game,
+        persistence: _CountingPersistence(),
+        aiActionDuration: const Duration(milliseconds: 300),
+      ),
+    ));
+
+    final jokerOnTable = find.byWidgetPredicate(
+      (widget) => widget is CardWidget && widget.card.id == 1203,
+    );
+    expect(jokerOnTable, findsOneWidget);
+    final sourceRect = tester.getRect(jokerOnTable);
+    await _pumpUntilAiAnimationStarts(
+      tester,
+      game,
+      plan.stateBeforeActions!,
+      extension,
+    );
+
+    final movingJoker = find.byKey(const ValueKey('ai-moving-card-1203'));
+    expect(movingJoker, findsOneWidget);
+    final movementStart = tester.getRect(movingJoker);
+    expect(movementStart.center.dx, closeTo(sourceRect.center.dx, 1));
+    expect(movementStart.center.dy, closeTo(sourceRect.center.dy, 1));
+    final handSlot = find.byKey(const ValueKey('player-hand-card-1203'));
+    expect(handSlot, findsOneWidget);
+    final handSlotRect = tester.getRect(handSlot);
+
+    await tester.pump(); // Establish the movement ticker's initial frame.
+    await tester.pump(const Duration(milliseconds: 299));
+    final movementEnd = tester.getRect(movingJoker);
+    expect(movementEnd.center.dx, closeTo(handSlotRect.center.dx, 1));
+    expect(movementEnd.center.dy, closeTo(handSlotRect.center.dy, 1));
+    expect(movementEnd.width, closeTo(handSlotRect.width, .01));
+    expect(movementEnd.height, closeTo(handSlotRect.height, .01));
+    expect(game.players[1].hand.map((card) => card.id), contains(1203));
+    _expectConserved(game, expectedIds);
+
+    await tester.pump(const Duration(milliseconds: 2));
+    await tester.pump();
+    expect(movingJoker, findsNothing);
+    expect(game.players[1].hand.map((card) => card.id), contains(1203));
+    _expectConserved(game, expectedIds);
+  });
+
+  testWidgets('Joker recovery targets the correct slot for both side seats', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    for (final orientation in MeldOrientation.values) {
+      for (final ownerIndex in [1, 3]) {
+        final game = _sideJokerRecoveryAnimationGame(ownerIndex);
+        final expectedIds = _allIds(game);
+        final plan = AiService(game: game).planTurn();
+        final action = plan.actions.first;
+        expect(action.kind, AiTurnActionKind.meldExtension);
+        expect(action.ownerPlayerIndex, ownerIndex == 1 ? 3 : 1);
+        expect(action.recoveredJokerIds, [1203]);
+        await tester.pumpWidget(MaterialApp(
+          home: GameScreen(
+            key: ValueKey('side-joker-$orientation-$ownerIndex'),
+            game: game,
+            persistence: _CountingPersistence(),
+            initialMeldOrientation: orientation,
+            aiActionDuration: const Duration(milliseconds: 300),
+          ),
+        ));
+        await tester.tap(find.byKey(const ValueKey('options-menu')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        final revealOption = find.byKey(
+          const ValueKey('toggle-opponent-cards-menu-item'),
+        );
+        expect(revealOption, findsOneWidget);
+        await tester.tap(revealOption);
+        await tester.pumpAndSettle();
+
+        final jokerOnTable = find.byWidgetPredicate(
+          (widget) => widget is CardWidget && widget.card.id == 1203,
+        );
+        expect(jokerOnTable, findsOneWidget);
+        final sourceRect = tester.getRect(jokerOnTable);
+        await tester.pump(const Duration(milliseconds: 400));
+        await _pumpUntilAiAnimationStarts(
+          tester,
+          game,
+          plan.stateBeforeActions!,
+          action,
+        );
+
+        final movingJoker = find.byKey(const ValueKey('ai-moving-card-1203'));
+        expect(movingJoker, findsOneWidget);
+        final startRect = tester.getRect(movingJoker);
+        expect(startRect.center.dx, closeTo(sourceRect.center.dx, 1));
+        expect(startRect.center.dy, closeTo(sourceRect.center.dy, 1));
+        expect(startRect.width, closeTo(sourceRect.width, .01));
+        expect(startRect.height, closeTo(sourceRect.height, .01));
+        final seatName = ownerIndex == 1 ? 'right' : 'left';
+        final handSlot = find.byKey(
+          ValueKey('debug-opponent-card-$seatName-1203'),
+        );
+        expect(handSlot, findsOneWidget);
+        final destination = tester.getRect(handSlot);
+
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 299));
+        final endRect = tester.getRect(movingJoker);
+        expect(endRect.center.dx, closeTo(destination.center.dx, 1));
+        expect(endRect.center.dy, closeTo(destination.center.dy, 1));
+        expect(endRect.width, closeTo(destination.width, .01));
+        expect(endRect.height, closeTo(destination.height, .01));
+        expect(game.players[ownerIndex].hand.map((card) => card.id), contains(1203));
+        _expectConserved(game, expectedIds);
+
+        await tester.pump(const Duration(milliseconds: 2));
+        await tester.pump();
+        expect(movingJoker, findsNothing);
+        expect(handSlot, findsOneWidget);
+        _expectConserved(game, expectedIds);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      }
+    }
   });
 
   testWidgets('stock draw animates face down before the AI meld', (tester) async {
@@ -620,6 +874,14 @@ void main() {
         {110, 111, 112});
     expect(find.byKey(const ValueKey('ai-moving-card-110')), findsOneWidget);
     expect(game.discardPile, isEmpty);
+    final meldArea = find.byKey(const ValueKey('opponent-meld-area'));
+    final targetCard = find.descendant(
+      of: meldArea,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is CardWidget && widget.card.id == 110,
+      ),
+    );
+    final targetRect = tester.getRect(targetCard);
 
     // Let the AnimationController ticker receive its starting frame before
     // checking the animated card's inherited rank text colour.
@@ -634,6 +896,14 @@ void main() {
       DefaultTextStyle.of(tester.element(movingRank)).style.color,
       Colors.black,
     );
+    await tester.pump(const Duration(milliseconds: 48));
+    final movingRect = tester.getRect(
+      find.byKey(const ValueKey('ai-moving-card-110')),
+    );
+    expect(movingRect.center.dx, closeTo(targetRect.center.dx, 1));
+    expect(movingRect.center.dy, closeTo(targetRect.center.dy, 1));
+    expect(movingRect.width, closeTo(targetRect.width, 1));
+    expect(movingRect.height, closeTo(targetRect.height, 1));
     await tester.pump(const Duration(milliseconds: 51));
     await tester.pump();
     expect(game.discardPile, hasLength(1));
@@ -684,10 +954,28 @@ void main() {
         {90, 91, 92, 100});
     expect(game.discardPile, isEmpty);
     expect(find.byKey(const ValueKey('ai-moving-card-100')), findsOneWidget);
+    final extensionTarget = find.descendant(
+      of: find.byKey(const ValueKey('human-meld-area')),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is CardWidget && widget.card.id == 100,
+      ),
+    );
+    final extensionTargetRect = tester.getRect(extensionTarget);
 
     await tester.pump(const Duration(milliseconds: 299));
     expect(game.discardPile, isEmpty);
     expect(game.currentPlayerIndex, 1);
+    final extensionMovementRect = tester.getRect(
+      find.byKey(const ValueKey('ai-moving-card-100')),
+    );
+    expect(extensionMovementRect.center.dx,
+        closeTo(extensionTargetRect.center.dx, 1));
+    expect(extensionMovementRect.center.dy,
+        closeTo(extensionTargetRect.center.dy, 1));
+    expect(extensionMovementRect.width,
+        closeTo(extensionTargetRect.width, .01));
+    expect(extensionMovementRect.height,
+        closeTo(extensionTargetRect.height, .01));
 
     await tester.pump(const Duration(milliseconds: 2));
     await tester.pump();
@@ -713,6 +1001,103 @@ void main() {
     expect(persistence.saves, 1);
     _expectConserved(game, expectedIds);
     _expectSameGameState(game, expectedFinal);
+  });
+
+  testWidgets('new and extended side meld animations reach rotated card slots', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    for (final orientation in MeldOrientation.values) {
+      for (final ownerIndex in [1, 3]) {
+        for (final extension in [false, true]) {
+          final game = _sideMeldAnimationGame(
+            extension: extension,
+            playerIndex: ownerIndex,
+          );
+          final expectedIds = _allIds(game);
+          final plan = AiService(game: game).planTurn();
+          final action = plan.actions.first;
+          expect(action.kind, extension
+              ? AiTurnActionKind.meldExtension
+              : AiTurnActionKind.newMeld);
+          final movingId = action.cardIds.first;
+          final persistence = _CountingPersistence();
+          await tester.pumpWidget(
+            MaterialApp(
+              home: GameScreen(
+                key: ValueKey(
+                  'side-animation-$orientation-$ownerIndex-$extension',
+                ),
+                game: game,
+                persistence: persistence,
+                initialMeldOrientation: orientation,
+                aiActionDuration: const Duration(milliseconds: 300),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(seconds: 1));
+          await tester.pump(Duration.zero);
+
+          final movingCard = find.byKey(ValueKey('ai-moving-card-$movingId'));
+          for (var frame = 0;
+              frame < 8 && movingCard.evaluate().isEmpty;
+              frame++) {
+            await tester.pump(Duration.zero);
+          }
+          expect(movingCard, findsOneWidget,
+              reason: '$orientation ${action.kind} movement is rendered');
+          expect(
+            _actionIsApplied(game, plan.stateBeforeActions!, action),
+            isTrue,
+          );
+          _expectConserved(game, expectedIds);
+          final targetAreaKey = ownerIndex == 1
+              ? const ValueKey('right-meld-area')
+              : const ValueKey('left-meld-area');
+          final targetCard = find.descendant(
+            of: find.byKey(targetAreaKey),
+            matching: find.byWidgetPredicate(
+              (widget) => widget is CardWidget && widget.card.id == movingId,
+            ),
+          );
+          expect(targetCard, findsOneWidget);
+          final targetRect = tester.getRect(targetCard);
+
+          await tester.pump(Duration.zero);
+          await tester.pump(const Duration(milliseconds: 299));
+          final movingRect = tester.getRect(movingCard);
+          expect(movingRect.center.dx, closeTo(targetRect.center.dx, 1),
+              reason: '$orientation ${action.kind} reaches the card center');
+          expect(movingRect.center.dy, closeTo(targetRect.center.dy, 1),
+              reason: '$orientation ${action.kind} reaches the card center');
+          expect(movingRect.width, closeTo(targetRect.width, .01),
+              reason:
+                  '$orientation ${action.kind} matches the rotated card width');
+          expect(movingRect.height, closeTo(targetRect.height, .01),
+              reason:
+                  '$orientation ${action.kind} matches the rotated card height');
+          expect(persistence.saves, 0,
+              reason: 'Persistence waits for the full AI action sequence.');
+
+          await tester.pump(const Duration(milliseconds: 2));
+          await tester.pump(Duration.zero);
+          expect(movingCard, findsNothing,
+              reason: '$orientation ${action.kind} hands off to the meld card');
+          final targetOpacity = tester.widget<Opacity>(find.ancestor(
+            of: targetCard,
+            matching: find.byType(Opacity),
+          ).first);
+          expect(targetOpacity.opacity, 1,
+              reason: '$orientation ${action.kind} destination is visible');
+          _expectConserved(game, expectedIds);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+        }
+      }
+    }
   });
 
   testWidgets('AI final meld closes round once without a discard', (tester) async {

@@ -178,6 +178,96 @@ void main() {
     expect(geometry.humanHandRegion.bottom, lessThanOrEqualTo(640));
   });
 
+  test('short multiplayer boards keep every region non-negative and bounded', () {
+    const sizes = [
+      Size(320, 300),
+      Size(320, 280),
+      Size(640, 280),
+      Size(390, 844),
+      Size(1024, 900),
+      Size(1, 1),
+      Size(.5, .25),
+    ];
+
+    for (final size in sizes) {
+      for (final playerCount in [3, 4]) {
+        final geometry = MultiplayerBoardGeometry.fromSize(
+          size: size,
+          playerCount: playerCount,
+        );
+        final regions = <Rect>[
+          geometry.humanHandRegion,
+          geometry.humanControlsRegion,
+          geometry.humanMeldRegion,
+          geometry.topMeldRegion,
+          geometry.rightMeldRegion,
+          geometry.pilesRegion,
+          if (geometry.leftMeldRegion != null) geometry.leftMeldRegion!,
+          ...geometry.statusRegions.values,
+        ];
+
+        for (final region in regions) {
+          expect(region.width, greaterThanOrEqualTo(0),
+              reason: '$size $playerCount-player region has non-negative width');
+          expect(region.height, greaterThanOrEqualTo(0),
+              reason: '$size $playerCount-player region has non-negative height');
+          expect(region.left, greaterThanOrEqualTo(-.001));
+          expect(region.top, greaterThanOrEqualTo(-.001));
+          expect(region.right, lessThanOrEqualTo(size.width + .001));
+          expect(region.bottom, lessThanOrEqualTo(size.height + .001));
+        }
+
+        expect(
+          geometry.topMeldRegion.bottom,
+          lessThanOrEqualTo(geometry.humanMeldRegion.top + .001),
+          reason: '$size $playerCount-player meld bands do not overlap',
+        );
+        expect(
+          geometry.humanMeldRegion.bottom,
+          lessThanOrEqualTo(geometry.humanHandRegion.top + .001),
+          reason: '$size $playerCount-player meld and hand regions do not overlap',
+        );
+        expect(
+          geometry.humanControlsRegion.bottom,
+          lessThanOrEqualTo(size.height + .001),
+          reason: '$size $playerCount-player controls remain on the board',
+        );
+      }
+    }
+  });
+
+  test('normal multiplayer meld-band heights remain unchanged', () {
+    final threePlayer = MultiplayerBoardGeometry.fromSize(
+      size: const Size(390, 844),
+      playerCount: 3,
+    );
+    final fourPlayer = MultiplayerBoardGeometry.fromSize(
+      size: const Size(390, 844),
+      playerCount: 4,
+    );
+
+    expect(threePlayer.topMeldRegion.height, closeTo(202.56, .001));
+    expect(threePlayer.humanMeldRegion.height, closeTo(202.56, .001));
+    expect(fourPlayer.topMeldRegion.height, closeTo(173.6147368, .001));
+    expect(fourPlayer.humanMeldRegion.height, closeTo(173.6147368, .001));
+  });
+
+  test('hand and control preferences are bounded by a tiny board', () {
+    final geometry = MultiplayerBoardGeometry.fromSize(
+      size: const Size(320, 300),
+      playerCount: 3,
+      humanControlsWidth: 500,
+      humanHandHeight: 500,
+    );
+
+    expect(geometry.humanHandRegion, const Rect.fromLTWH(0, 0, 0, 300));
+    expect(geometry.humanControlsRegion, const Rect.fromLTWH(0, 0, 320, 300));
+    expect(geometry.topMeldRegion.height, 0);
+    expect(geometry.humanMeldRegion.height, 0);
+    expect(geometry.pilesRegion.right, lessThanOrEqualTo(320));
+    expect(geometry.rightMeldRegion.left, greaterThanOrEqualTo(0));
+  });
+
   test('new geometry rejects unsupported player counts', () {
     expect(
       () => MultiplayerBoardGeometry.fromSize(

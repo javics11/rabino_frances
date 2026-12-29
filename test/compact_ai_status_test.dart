@@ -75,4 +75,98 @@ void main() {
       expect(rect.height, lessThanOrEqualTo(38));
     });
   }
+
+  testWidgets('108x38 status fits at 1.5x text scaling', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+          child: const Scaffold(
+            body: SizedBox(
+              width: 108,
+              height: 38,
+              child: CompactAiStatus(playerName: 'AI 1', cardCount: 14),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('AI 1'), findsOneWidget);
+    expect(find.text('\u00D7 14'), findsOneWidget);
+    final statusRect = tester.getRect(find.byType(CompactAiStatus));
+    expect(statusRect.width, lessThanOrEqualTo(108));
+    expect(statusRect.height, lessThanOrEqualTo(38));
+    for (final finder in [
+      find.text('AI 1'),
+      find.text('\u00D7 14'),
+      find.byKey(const ValueKey('compact-ai-status-cards')),
+    ]) {
+      final childRect = tester.getRect(finder);
+      expect(childRect.left, greaterThanOrEqualTo(statusRect.left));
+      expect(childRect.top, greaterThanOrEqualTo(statusRect.top));
+      expect(childRect.right, lessThanOrEqualTo(statusRect.right));
+      expect(childRect.bottom, lessThanOrEqualTo(statusRect.bottom));
+    }
+  });
+
+  testWidgets('long AI names stay accessible in a compact scaled status',
+      (tester) async {
+    const name = 'Contrincante extraordinariamente largo';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+          child: const Scaffold(
+            body: SizedBox(
+              width: 108,
+              height: 38,
+              child: CompactAiStatus(playerName: name, cardCount: 14),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.text(name), findsOneWidget);
+    final nameWidget = tester.widget<Text>(find.text(name));
+    expect(nameWidget.overflow, TextOverflow.ellipsis);
+    expect(nameWidget.semanticsLabel, name);
+    expect(find.text('\u00D7 14'), findsOneWidget);
+    expect(
+      tester.getRect(find.byType(CompactAiStatus)).width,
+      lessThanOrEqualTo(108),
+    );
+    expect(
+      tester.getRect(find.byType(CompactAiStatus)).height,
+      lessThanOrEqualTo(38),
+    );
+  });
+
+  testWidgets('status uses its normal spacious presentation when available',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+          child: const Scaffold(
+            body: SizedBox(
+              width: 240,
+              height: 80,
+              child: CompactAiStatus(playerName: 'AI 1', cardCount: 14),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('AI 1'), findsOneWidget);
+    expect(find.text('\u00D7 14'), findsOneWidget);
+    final rect = tester.getRect(find.byType(CompactAiStatus));
+    expect(rect.width, lessThanOrEqualTo(240));
+    expect(rect.height, lessThanOrEqualTo(80));
+  });
 }

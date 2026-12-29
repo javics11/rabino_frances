@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rabino_frances/models/card.dart';
 import 'package:rabino_frances/models/meld.dart';
 import 'package:rabino_frances/models/spanish_suit.dart';
+import 'package:rabino_frances/rules/rabino_rules.dart';
 import 'package:rabino_frances/widgets/meld_display_projection.dart';
 
 CardModel card(int id, int rank) =>
@@ -161,6 +162,96 @@ void main() {
     final second = project(run(11, jokers: {4, 5}));
     expect(first.items.map(_description).toList(),
         second.items.map(_description).toList());
+  });
+
+  test('high-Ace straight projects Ace, King, Queen without changing meld', () {
+    final meld = Meld(cards: [
+      card(201, 12),
+      card(202, 13),
+      card(203, 1),
+    ]);
+    final originalOrder = meld.cards.map((item) => item.id).toList();
+    final projection = projectMeldForDisplay(
+      meld: meld,
+      compressionEnabled: false,
+      availableExtent: 400,
+      cardExtent: 80,
+      exposedExtent: 60,
+    );
+
+    expect(RabinoRules.arrangeNewMeld(meld.cards).isUnique, isTrue);
+    expect(
+      projection.items.whereType<MeldDisplayCard>().map((item) => item.card.id),
+      [203, 202, 201],
+    );
+    expect(meld.cards.map((item) => item.id), originalOrder);
+  });
+
+  test('low-Ace straight displays three, two, Ace', () {
+    final meld = Meld(cards: [card(211, 1), card(212, 2), card(213, 3)]);
+    final projection = projectMeldForDisplay(
+      meld: meld,
+      compressionEnabled: false,
+      availableExtent: 400,
+      cardExtent: 80,
+      exposedExtent: 60,
+    );
+
+    expect(
+      projection.items.whereType<MeldDisplayCard>().map((item) => item.card.rank),
+      [3, 2, 1],
+    );
+  });
+
+  test('validated Joker assignment determines straight display position', () {
+    final joker = const CardModel(id: 222, isJoker: true);
+    final meld = Meld(
+      cards: [card(223, 12), joker, card(221, 1)],
+      jokerAssignments: const {
+        222: JokerAssignment(jokerId: 222, rank: 13, suit: SpanishSuit.bastos),
+      },
+    );
+    final originalOrder = meld.cards.map((item) => item.id).toList();
+    final projection = projectMeldForDisplay(
+      meld: meld,
+      compressionEnabled: false,
+      availableExtent: 400,
+      cardExtent: 80,
+      exposedExtent: 60,
+    );
+
+    expect(RabinoRules.arrangeNewMeld(meld.cards).isUnique, isTrue);
+    expect(
+      projection.items.whereType<MeldDisplayCard>().map((item) => item.card.id),
+      [221, 222, 223],
+    );
+    expect(
+      RabinoRules.validateMeld(
+        Meld(
+          cards: projection.items
+              .whereType<MeldDisplayCard>()
+              .map((item) => item.card)
+              .toList(),
+          jokerAssignments: meld.jokerAssignments,
+        ),
+      ).isValid,
+      isTrue,
+    );
+    expect(meld.cards.map((item) => item.id), originalOrder);
+
+    final reversedForSeat = projectMeldForDisplay(
+      meld: meld,
+      compressionEnabled: false,
+      availableExtent: 400,
+      cardExtent: 80,
+      exposedExtent: 60,
+      reverseRun: true,
+    );
+    expect(
+      reversedForSeat.items.whereType<MeldDisplayCard>().map((item) => item.card.id),
+      [223, 222, 221],
+    );
+    expect(meld.jokerAssignments[222]?.rank, 13);
   });
 }
 

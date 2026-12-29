@@ -1,5 +1,15 @@
 enum PlayerSeat { bottom, right, top, left }
 
+extension PlayerSeatMeldOrientation on PlayerSeat {
+  /// Clockwise quarter turns that point the top edge of a meld toward its owner.
+  int get meldQuarterTurns => switch (this) {
+        PlayerSeat.bottom => 0,
+        PlayerSeat.right => 3,
+        PlayerSeat.top => 2,
+        PlayerSeat.left => 1,
+      };
+}
+
 PlayerSeat seatForPlayer({
   required int playerCount,
   required int playerIndex,

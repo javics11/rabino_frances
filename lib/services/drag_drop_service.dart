@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/meld_orientation.dart';
+
 enum DropTargetType { none, discardPile, existingMeld, meldArea }
 
 class DropResult {
@@ -49,9 +51,24 @@ class DragDropService {
       return null;
     }
 
-    final topLeft = renderObject.localToGlobal(Offset.zero);
-
-    return topLeft & renderObject.size;
+    final size = renderObject.size;
+    final corners = [
+      renderObject.localToGlobal(Offset.zero),
+      renderObject.localToGlobal(Offset(size.width, 0)),
+      renderObject.localToGlobal(Offset(0, size.height)),
+      renderObject.localToGlobal(Offset(size.width, size.height)),
+    ];
+    var left = corners.first.dx;
+    var right = left;
+    var top = corners.first.dy;
+    var bottom = top;
+    for (final point in corners.skip(1)) {
+      if (point.dx < left) left = point.dx;
+      if (point.dx > right) right = point.dx;
+      if (point.dy < top) top = point.dy;
+      if (point.dy > bottom) bottom = point.dy;
+    }
+    return Rect.fromLTRB(left, top, right, bottom);
   }
 
   static Rect expandRect(Rect rect, double padding) {
@@ -129,6 +146,9 @@ class DragDropService {
     required List<GlobalKey> meldKeys,
     required List<List<GlobalKey>> meldCardKeys,
     int ownerPlayerIndex = 0,
+    int rotationQuarterTurns = 0,
+    MeldOrientation orientation = MeldOrientation.horizontal,
+    bool reverseOrder = false,
   }) {
     final discardRect = getGlobalRect(discardPileKey);
 
@@ -146,9 +166,13 @@ class DragDropService {
           final cardRect = getGlobalRect(cardKeys[cardIndex]);
 
           if (cardRect != null && cardRect.contains(position)) {
-            final isRightHalf = position.dx >= cardRect.center.dx;
-
-            final insertionIndex = isRightHalf ? cardIndex + 1 : cardIndex;
+            final isBefore = orientation.isBefore(
+              position,
+              cardRect,
+              rotationQuarterTurns: rotationQuarterTurns,
+              reverseOrder: reverseOrder,
+            );
+            final insertionIndex = isBefore ? cardIndex : cardIndex + 1;
 
             return DropResult(
               type: DropTargetType.existingMeld,
@@ -199,7 +223,12 @@ class DragDropService {
 
       final expandedRect = expandRect(meldRect, 15);
       if (expandedRect.contains(position)) {
-        final isBeforeMeld = position.dx < meldRect.center.dx;
+        final isBeforeMeld = orientation.isBefore(
+          position,
+          meldRect,
+          rotationQuarterTurns: rotationQuarterTurns,
+          reverseOrder: reverseOrder,
+        );
         return DropResult(
           type: DropTargetType.existingMeld,
           meldIndex: meldIndex,

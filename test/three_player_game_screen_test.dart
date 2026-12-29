@@ -14,7 +14,10 @@ import 'package:rabino_frances/services/game_factory.dart';
 import 'package:rabino_frances/services/game_service.dart';
 import 'package:rabino_frances/services/game_persistence.dart';
 import 'package:rabino_frances/presentation/player_seat.dart';
+import 'package:rabino_frances/presentation/multiplayer_board_geometry.dart';
 import 'package:rabino_frances/widgets/card_back_widget.dart';
+import 'package:rabino_frances/widgets/board_presentation_geometry.dart';
+import 'package:rabino_frances/widgets/card_geometry.dart';
 import 'package:rabino_frances/widgets/card_widget.dart';
 import 'package:rabino_frances/widgets/compact_ai_status.dart';
 import 'package:rabino_frances/widgets/meld_orientation.dart';
@@ -833,7 +836,9 @@ void main() {
     );
   });
 
-  testWidgets('four-player table cards scale together at short height', (tester) async {
+  testWidgets(
+    'four-player melds use the human reference while piles fit their own area',
+    (tester) async {
     await _pumpFourPlayerBoard(
       tester,
       size: const Size(490, 700),
@@ -866,7 +871,32 @@ void main() {
         everyElement(closeTo(expected, 0.001)),
       );
     }
-    void expectPilesMatchMeldWidth(double expected) {
+    double expectPilesUseIndependentCapacity(Size size) {
+      final presentation = BoardPresentationGeometry.fromConstraints(
+        width: size.width,
+        height: size.height,
+      );
+      final board = MultiplayerBoardGeometry.fromSize(
+        size: size,
+        playerCount: 4,
+        humanHandHeight: presentation.humanHand.cardHeight,
+      );
+      final pileWidthLimit = (board.pilesRegion.width - 8)
+          .clamp(1.0, CardGeometry.maxCardWidth)
+          .toDouble();
+      final pileHeightLimit = ((board.pilesRegion.height - 18 - 4 - 6) /
+              2 /
+              CardGeometry.cardAspectRatio)
+          .clamp(1.0, CardGeometry.maxCardWidth)
+          .toDouble();
+      var expectedFaceWidth = presentation.table.cardWidth;
+      if (pileWidthLimit < expectedFaceWidth) {
+        expectedFaceWidth = pileWidthLimit;
+      }
+      if (pileHeightLimit < expectedFaceWidth) {
+        expectedFaceWidth = pileHeightLimit;
+      }
+
       final pileGestures = find.descendant(
         of: find.byKey(const ValueKey('four-player-piles')),
         matching: find.byType(GestureDetector),
@@ -876,11 +906,27 @@ void main() {
         for (final element in pileGestures.evaluate())
           tester.getRect(find.byWidget(element.widget)).width,
       ];
-      final expectedFootprint = expected + 2 * (expected / 20);
-      expect(pileWidths, everyElement(closeTo(expectedFootprint, 0.001)));
+      final expectedFootprint = CardGeometry.fromWidth(
+        expectedFaceWidth,
+        allowBelowMinimum: expectedFaceWidth < CardGeometry.minCardWidth,
+      ).cardFootprintWidth;
+      expect(
+        pileWidths,
+        everyElement(closeTo(expectedFootprint, 0.001)),
+        reason: '$size draw and discard piles follow their own width and '
+            'height capacity, independent of the human meld fit',
+      );
+      return expectedFaceWidth;
     }
     expectAllMeldWidths(normalMeldWidth);
-    expectPilesMatchMeldWidth(normalMeldWidth);
+    final normalPileWidth =
+        expectPilesUseIndependentCapacity(const Size(490, 700));
+    final normalBoardMaximum = BoardPresentationGeometry.fromConstraints(
+      width: 490,
+      height: 700,
+    ).table.cardWidth;
+    expect(normalMeldWidth, lessThan(normalBoardMaximum));
+    expect(normalMeldWidth, lessThan(normalPileWidth));
 
     await _pumpFourPlayerBoard(
       tester,
@@ -899,7 +945,7 @@ void main() {
         .geometry
         .cardWidth;
     expectAllMeldWidths(moderateMeldWidth);
-    expectPilesMatchMeldWidth(moderateMeldWidth);
+    expectPilesUseIndependentCapacity(const Size(490, 550));
     expect(moderateMeldWidth, lessThan(normalMeldWidth));
     expect(moderateMeldHeight, lessThan(normalMeldHeight));
     expect(moderateHandWidth, closeTo(normalHandWidth, 0.001));
@@ -925,14 +971,15 @@ void main() {
     expect(shortMeldHeight, lessThanOrEqualTo(moderateMeldHeight));
     expect(shortHandWidth, lessThan(moderateHandWidth));
     expectAllMeldWidths(shortMeldWidth);
-    expectPilesMatchMeldWidth(shortMeldWidth);
+    expectPilesUseIndependentCapacity(const Size(490, 525));
     expect(
       tester.getRect(find.byKey(const ValueKey('human-hand-group'))).top,
       greaterThanOrEqualTo(
         tester.getRect(find.byKey(const ValueKey('human-meld-area'))).bottom,
       ),
     );
-  });
+    },
+  );
 
   testWidgets('four-player horizontal board remains stable when constrained', (
     tester,
@@ -958,6 +1005,44 @@ void main() {
       findsNWidgets(2),
     );
     expect(find.byType(CompactAiStatus), findsNWidgets(3));
+  });
+
+  testWidgets('multiplayer GameScreen builds on short viewports', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const sizes = [
+      Size(320, 300),
+      Size(320, 280),
+      Size(640, 280),
+    ];
+
+    for (final size in sizes) {
+      await tester.binding.setSurfaceSize(size);
+      for (final playerCount in [3, 4]) {
+        final game = playerCount == 3
+            ? _threePlayerGame()
+            : _fourPlayerGame();
+        await tester.pumpWidget(MaterialApp(
+          home: GameScreen(
+            key: ValueKey('short-board-$size-$playerCount'),
+            game: game,
+          ),
+        ));
+        await tester.pump();
+
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: '$size $playerCount-player GameScreen builds without '
+              'layout exceptions',
+        );
+        expect(
+          find.byKey(ValueKey(
+            playerCount == 3 ? 'three-player-board' : 'four-player-board',
+          )),
+          findsOneWidget,
+        );
+      }
+    }
   });
 
   testWidgets('three-player board renders each seat and owned melds', (tester) async {
